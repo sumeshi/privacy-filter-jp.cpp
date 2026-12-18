@@ -4,9 +4,10 @@ from pathlib import Path
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
-from eval_gguf import convert, suggest
+from eval_gguf import convert, run_cli, suggest
 from eval_spans import mask_metrics
 from run_pf_hf import postprocess
 from training_data import load_training_rows, split_rows, template
@@ -41,6 +42,16 @@ class WorkflowTests(unittest.TestCase):
         self.assertEqual(mask_metrics(gold, pred),
                          dict(pii=4, covered=3, other=3, extra=2, spans=2,
                               complete=1, positive_docs=1, safe_docs=0))
+
+    @patch("eval_gguf.subprocess.run")
+    def test_literal_newline_only_in_legacy_output(self, run):
+        run.return_value.stdout = b'[{"entity_group":"EMAIL","start":0,"end":3,"score":1,"text":"a\nb"}]'
+        rows = [row("a\nb", (0, 3))]
+        self.assertEqual(run_cli(["pf-cli"], rows, single=True)[0]["spans"][0]["end"], 3)
+        with self.assertRaises(ValueError):
+            run_cli(["pf-cli"], [row("abc")], single=True)
+        with self.assertRaises(json.JSONDecodeError):
+            run_cli(["pf-cli"], rows)
 
     def test_threshold_suggestions(self):
         gold = [row("abc", (0, 1))]

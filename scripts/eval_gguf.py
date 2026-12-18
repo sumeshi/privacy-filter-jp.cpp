@@ -40,7 +40,9 @@ def run_cli(cmd, gold, single=False):
                               check=True).stdout.decode("utf-8")
 
     if single:
-        results = [json.loads(run(row["text"] + "\n")) for row in gold]
+        # Legacy pf-cli wrote literal tabs and newlines in entity text. Keep
+        # validating every decoded substring against the original byte range.
+        results = [json.loads(run(row["text"] + "\n"), strict=False) for row in gold]
     else:
         payload = "".join(json.dumps({"text": r["text"]}, ensure_ascii=False) + "\n" for r in gold)
         results = [json.loads(line) for line in run(payload).split("\n") if line]
