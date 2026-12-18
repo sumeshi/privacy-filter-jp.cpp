@@ -3,6 +3,7 @@
 #include "pf.h"
 
 #include <cstdint>
+#include <string>
 #include <string_view>
 #include <vector>
 
@@ -33,6 +34,8 @@ void trim_span(const char * text, int32_t & start, int32_t & end, std::string_vi
 // Both the C API and CLI filter individual pieces before joining a name.
 int classify_candidates(pf_ctx * ctx, const char * text, size_t len, float threshold,
                         std::vector<pf_entity> & out);
+int classify_batch(pf_ctx * ctx, const std::vector<std::string> & texts, int token_limit, float threshold,
+                   std::vector<std::vector<pf_entity>> & out);
 void finalize_spans(std::string_view text, std::vector<pf_entity> & entities);
 
 } // namespace pf

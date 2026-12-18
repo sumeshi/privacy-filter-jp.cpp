@@ -138,26 +138,9 @@ void pf::finalize_spans(std::string_view text, std::vector<pf_entity> & entities
     entities.resize(n);
 }
 
-int pf::classify_candidates(pf_ctx * ctx, const char * text, size_t len, float threshold,
-                            std::vector<pf_entity> & ents) {
-    ents.clear();
-    if (!ctx || !text || len > INT32_MAX) return -1;
-    if (!ctx->error.empty()) return -1;
-
-    const std::vector<pf::token_span> toks = ctx->tok.encode(text, len);
-    if (toks.empty()) return 0;
-
-    std::vector<int32_t> ids(toks.size());
-    for (size_t i = 0; i < toks.size(); i++) ids[i] = toks[i].id;
-
-    std::vector<pf::ner::tok_span> spans;
-    std::string err;
-    if (!pf::ner::classify_tokens(ctx->m, ids.data(), (int) ids.size(),
-                                  ctx->max_forward_tokens, threshold, spans, err, &ctx->lt)) {
-        ctx->error = err;
-        return -1;
-    }
-
+static void collect_entities(const pf_ctx * ctx, const char * text, size_t len,
+                             const std::vector<pf::token_span> & toks, const std::vector<pf::ner::tok_span> & spans,
+                             std::vector<pf_entity> & ents) {
     ents.reserve(spans.size());
     for (const auto & sp : spans) {
         int32_t bstart = toks[sp.tok_begin].start;
@@ -189,7 +172,79 @@ int pf::classify_candidates(pf_ctx * ctx, const char * text, size_t len, float t
             ents.push_back({ pr.first, pr.second, sp.score, ctx->lt.category_name(sp.cat).c_str() });
         }
     }
+}
 
+int pf::classify_candidates(pf_ctx * ctx, const char * text, size_t len, float threshold,
+                            std::vector<pf_entity> & ents) {
+    ents.clear();
+    if (!ctx || !text || len > INT32_MAX) return -1;
+    if (!ctx->error.empty()) return -1;
+
+    const std::vector<pf::token_span> toks = ctx->tok.encode(text, len);
+    if (toks.empty()) return 0;
+
+    std::vector<int32_t> ids(toks.size());
+    for (size_t i = 0; i < toks.size(); i++) ids[i] = toks[i].id;
+
+    std::vector<pf::ner::tok_span> spans;
+    std::string err;
+    if (!pf::ner::classify_tokens(ctx->m, ids.data(), (int) ids.size(),
+                                  ctx->max_forward_tokens, threshold, spans, err, &ctx->lt)) {
+        ctx->error = err;
+        return -1;
+    }
+
+    collect_entities(ctx, text, len, toks, spans, ents);
+    return 0;
+}
+
+// Pack only complete short records. Each has its own tokenizer, RoPE origin,
+// attention block, Viterbi path and mapping back to original byte offsets.
+int pf::classify_batch(pf_ctx * ctx, const std::vector<std::string> & texts, int token_limit,
+                       float threshold, std::vector<std::vector<pf_entity>> & out) {
+    if (!ctx || !ctx->error.empty() || token_limit < 1 || token_limit > 1024) return -1;
+    if (ctx->max_forward_tokens > 0) token_limit = std::min(token_limit, ctx->max_forward_tokens);
+    out.clear();
+    out.resize(texts.size());
+    std::vector<std::vector<token_span>> tokens(texts.size());
+    for (size_t i = 0; i < texts.size(); ++i) {
+        if (texts[i].size() > INT32_MAX) return -1;
+        tokens[i] = ctx->tok.encode(texts[i].data(), texts[i].size());
+    }
+
+    std::vector<int32_t> ids, positions;
+    std::vector<float> emit, document;
+    for (size_t first = 0; first < texts.size(); ) {
+        ids.clear();
+        positions.clear();
+        size_t last = first;
+        while (last < texts.size() && ids.size() + tokens[last].size() <= (size_t)token_limit) {
+            int32_t pos = 0;
+            for (auto t : tokens[last]) {
+                ids.push_back(t.id);
+                positions.push_back(pos++);
+            }
+            ++last;
+        }
+        if (last == first) {
+            // One oversized record follows the normal halo-window path.
+            for (auto t : tokens[last++]) ids.push_back(t.id);
+        }
+        if (!ids.empty()) {
+            if (!ner::emit_logprobs(ctx->m, ids.data(), (int)ids.size(), ctx->max_forward_tokens,
+                                    emit, ctx->error, last > first + 1 ? positions.data() : nullptr)) return -1;
+            size_t offset = 0;
+            for (size_t i = first; i < last; ++i) {
+                const size_t end = offset + tokens[i].size() * ctx->m.hp().n_cls;
+                if (last > first + 1) document.assign(emit.begin() + offset, emit.begin() + end);
+                const auto spans = ner::decode_document(ctx->lt, last > first + 1 ? document : emit,
+                                                        (int)tokens[i].size(), threshold);
+                collect_entities(ctx, texts[i].data(), texts[i].size(), tokens[i], spans, out[i]);
+                offset = end;
+            }
+        }
+        first = last;
+    }
     return 0;
 }
 

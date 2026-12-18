@@ -56,6 +56,32 @@ class CliTests(unittest.TestCase):
             self.assertIn("line 2", proc.stderr)
             self.assertNotIn("secret", proc.stderr)
 
+    def test_packed_jsonl(self):
+        def run(texts, *options):
+            data = ''.join(json.dumps({"text": t}) + '\n' for t in texts)
+            output = self.cli("classify", "--jsonl", "--threshold", "0", "--structured",
+                              "--label-threshold", "private_address=0.85", *options, data=data)
+            # Different matrix shapes can change low-order probability bits.
+            return [[(e["start"], e["end"], e["entity_group"], e["text"]) for e in json.loads(line)]
+                    for line in output.stdout.splitlines()]
+
+        texts = ["", "宛先:room1@example.test", "🐱", "a\x00b", "", "TEL:080-0000-6458",
+                 "担当者の変更\n" * 12, "client_secret=demo/abc==", ""] + [""] * 64
+        expected = run(texts)
+        self.assertEqual(expected, run(texts, "--batch-tokens", "40"))
+        self.assertEqual(expected[::-1], run(texts[::-1], "--batch-tokens", "128"))
+        self.assertEqual(expected, run(texts, "--batch-tokens", "1"))
+        for flags in [("--batch-tokens", "8"), ("--jsonl", "--batch-tokens", "0"),
+                      ("--jsonl", "--batch-tokens", "1025")]:
+            self.assertNotEqual(self.cli("classify", *flags, data="", check=False).returncode, 0)
+
+        data = '{"text":"a@example.test"}\n{"text":"do-not-print"\n'
+        proc = self.cli("redact", "--structured", "--jsonl", "--batch-tokens", "64", data=data, check=False)
+        self.assertEqual(proc.returncode, 1)
+        self.assertEqual(json.loads(proc.stdout), {"text": "***"})
+        self.assertIn("line 2", proc.stderr)
+        self.assertNotIn("do-not-print", proc.stderr)
+
     def test_legacy_and_threshold(self):
         text = "連絡:test@example.test"
         a = self.cli("--classify", "0.5", "cpu", data=text)

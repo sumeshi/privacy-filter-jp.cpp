@@ -13,10 +13,12 @@
 
 namespace pf {
 
-void fill_swa_mask(float * dst, int64_t n, int64_t radius) {
+void fill_swa_mask(float * dst, int64_t n, int64_t radius, const int32_t * positions) {
     for (int64_t p1 = 0; p1 < n; p1++) {
         for (int64_t p0 = 0; p0 < n; p0++) {
-            dst[p1 * n + p0] = swa_visible(p0, p1, radius) ? 0.0f : -INFINITY;
+            // Absolute index minus local position identifies the record start.
+            const bool same = !positions || p1 - positions[p1] == p0 - positions[p0];
+            dst[p1 * n + p0] = same && swa_visible(p0, p1, radius) ? 0.0f : -INFINITY;
         }
     }
 }
@@ -178,7 +180,8 @@ bool model::realize_weights() {
     return true;
 }
 
-bool model::forward(const int32_t * ids, int64_t n, std::vector<float> & logits, tap_map * taps) {
+bool model::forward(const int32_t * ids, int64_t n, std::vector<float> & logits, tap_map * taps,
+                    const int32_t * positions) {
     const hparams & h = file.hp;
     const int64_t n_embd = h.n_embd, n_head = h.n_head, n_head_kv = h.n_head_kv, n_rot = h.n_rot;
 
@@ -229,7 +232,8 @@ bool model::forward(const int32_t * ids, int64_t n, std::vector<float> & logits,
     // neutral-to-faster, Vulkan ~1.1x rising to ~2.5x at length). PF_BANDED forces
     // it on (non-zero) or off (0). n here is one window's worth (<= the window).
     const char * banded_env = std::getenv("PF_BANDED");
-    const bool use_banded = banded_env ? (std::atoi(banded_env) != 0) : (n >= 2048);
+    // Only the full mask encodes document boundaries, even if PF_BANDED is set.
+    const bool use_banded = !positions && (banded_env ? (std::atoi(banded_env) != 0) : (n >= 2048));
     const int  Bsz   = 256;                          // block size (>= swa_radius 128)
     const int  nbk   = use_banded ? (int) ((n + Bsz - 1) / Bsz) : 0;
     const int  n_pad = nbk * Bsz;
@@ -446,9 +450,12 @@ bool model::forward(const int32_t * ids, int64_t n, std::vector<float> & logits,
     // unset, every input is live so this is a no-op.
     ggml_backend_tensor_set(inp_tokens, ids, 0, n * sizeof(int32_t));
     {
-        std::vector<int32_t> pos(n);
-        for (int64_t i = 0; i < n; i++) pos[i] = (int32_t) i;
-        if (inp_pos->buffer) ggml_backend_tensor_set(inp_pos, pos.data(), 0, n * sizeof(int32_t));
+        std::vector<int32_t> pos;
+        if (!positions) {
+            pos.resize(n);
+            for (int64_t i = 0; i < n; i++) pos[i] = (int32_t) i;
+        }
+        if (inp_pos->buffer) ggml_backend_tensor_set(inp_pos, positions ? positions : pos.data(), 0, n * sizeof(int32_t));
 
         if (use_banded) {
             // per-block band mask [3B,B,1,nb]: query (bi*B+j) sees context key
@@ -466,7 +473,7 @@ bool model::forward(const int32_t * ids, int64_t n, std::vector<float> & logits,
             if (band_mask->buffer) ggml_backend_tensor_set(band_mask, bm.data(), 0, bm.size() * sizeof(bm[0]));
         } else {
             std::vector<float> mask((size_t) n * n);
-            fill_swa_mask(mask.data(), n, h.swa_radius);
+            fill_swa_mask(mask.data(), n, h.swa_radius, positions);
             if (kq_mask->buffer) ggml_backend_tensor_set(kq_mask, mask.data(), 0, mask.size() * sizeof(float));
         }
         if (ff->buffer)      ggml_backend_tensor_set(ff, freq_factors.data(), 0, freq_factors.size() * sizeof(float));

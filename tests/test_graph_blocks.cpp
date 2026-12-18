@@ -64,6 +64,16 @@ static void test_yarn_freq_factors() {
 }
 
 static void test_swa_mask() {
+    const int32_t pos[] = {0, 1, 2, 0, 0, 1};
+    float packed[36];
+    pf::fill_swa_mask(packed, 6, 1, pos);
+    for (int i = 0; i < 6; ++i) {
+        for (int j = 0; j < 6; ++j) {
+            const bool same = (i < 3 && j < 3) || (i == 3 && j == 3) || (i >= 4 && j >= 4);
+            const float expected = same && std::abs(i-j) <= 1 ? 0.0f : -INFINITY;
+            CHECK_MSG(packed[6*i+j] == expected, "packed mask at %d,%d", i, j);
+        }
+    }
     const int64_t radius = 128;
     for (int64_t n : {1, 2, 255, 256, 257, 300}) {
         std::vector<float> m(n * n);

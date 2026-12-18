@@ -216,10 +216,14 @@ int resolve_window(model & m, int n_tok, int limit) {
 }
 
 bool emit_logprobs(model & m, const int32_t * ids, int n_tok, int W,
-                   std::vector<float> & emit, std::string & error) {
+                   std::vector<float> & emit, std::string & error, const int32_t * positions) {
     W = resolve_window(m, n_tok, W);
     const int n_cls = m.hp().n_cls;
     const int halo = m.hp().n_layer * m.hp().swa_radius;
+    if (positions && n_tok > W) {
+        error = "packed documents exceed the forward window";
+        return false;
+    }
     if (n_tok > W && W <= 2 * halo) {
         error = "input (" + std::to_string(n_tok) + " tokens) exceeds the single-forward window (" +
                 std::to_string(W) + ") and exact windowing needs a window > " + std::to_string(2 * halo);
@@ -229,7 +233,7 @@ bool emit_logprobs(model & m, const int32_t * ids, int n_tok, int W,
     emit.assign((size_t) n_tok * n_cls, 0.0f);
     std::vector<float> logits;
     for (const window & w : make_windows(n_tok, W, halo)) {
-        if (!m.forward(ids + w.start, w.wlen, logits)) {
+        if (!m.forward(ids + w.start, w.wlen, logits, nullptr, positions)) {
             error = m.error;
             return false;
         }
@@ -250,6 +254,17 @@ bool emit_logprobs(model & m, const int32_t * ids, int n_tok, int W,
     return true;
 }
 
+std::vector<tok_span> decode_document(const label_table & lt, const std::vector<float> & emit,
+                                      int n_tok, float threshold) {
+    if (n_tok == 0) return {};
+    const int n_cls = (int)lt.labels.size();
+    const auto path = bioes_viterbi(lt, emit, n_tok, n_cls);
+    auto spans = assemble_spans(lt, path, emit, n_cls);
+    spans.erase(std::remove_if(spans.begin(), spans.end(),
+                               [&](const tok_span & s) { return !(s.score >= threshold); }), spans.end());
+    return spans;
+}
+
 bool classify_tokens(model & m, const int32_t * ids, int n_tok, int W, float threshold,
                      std::vector<tok_span> & out, std::string & error, const label_table * cached) {
     out.clear();
@@ -261,10 +276,7 @@ bool classify_tokens(model & m, const int32_t * ids, int n_tok, int W, float thr
     label_table local;
     if (!cached) local = build_label_table(m.file.labels);
     const label_table & lt = cached ? *cached : local;
-    const std::vector<int> path = bioes_viterbi(lt, emit, n_tok, m.hp().n_cls);
-    for (const tok_span & sp : assemble_spans(lt, path, emit, m.hp().n_cls)) {
-        if (sp.score >= threshold) out.push_back(sp);
-    }
+    out = decode_document(lt, emit, n_tok, threshold);
     return true;
 }
 

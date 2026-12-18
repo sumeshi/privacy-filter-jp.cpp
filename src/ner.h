@@ -69,7 +69,10 @@ int resolve_window(model & m, int n_tok, int limit);
 // Window-local positions are exact: RoPE is relative and the attention band
 // symmetric, so a window starting at position 0 matches the absolute layout.
 bool emit_logprobs(model & m, const int32_t * ids, int n_tok, int W,
-                   std::vector<float> & emit, std::string & error);
+                   std::vector<float> & emit, std::string & error, const int32_t * positions = nullptr);
+
+std::vector<tok_span> decode_document(const label_table & lt, const std::vector<float> & emit,
+                                      int n_tok, float threshold);
 
 // Full token-level pipeline: emit -> viterbi -> spans (>= threshold).
 bool classify_tokens(model & m, const int32_t * ids, int n_tok, int W, float threshold,

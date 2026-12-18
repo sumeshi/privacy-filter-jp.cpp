@@ -109,10 +109,13 @@ def main():
     ap.add_argument("--structured", action="store_true")
     ap.add_argument("--window", help="token limit or auto")
     ap.add_argument("--threads", type=int)
+    ap.add_argument("--batch-tokens", type=int, help="pack short JSONL records (1-1024)")
     ap.add_argument("--single", action="store_true", help="launch per document for older CLIs")
     ap.add_argument("--out", type=Path, help="optional prediction JSONL containing unredacted input")
     ap.add_argument("--tune", action="store_true", help="suggest per-label thresholds on development data")
     args = ap.parse_args()
+    if args.batch_tokens is not None and (args.single or not 1 <= args.batch_tokens <= 1024):
+        ap.error("--batch-tokens requires JSONL and a budget of 1-1024")
     if not math.isfinite(args.threshold) or not 0 <= args.threshold <= 1:
         ap.error("threshold must be in [0,1]")
     if args.tune and (args.gold.resolve().stem.startswith("challenge") or args.structured or args.label_threshold):
@@ -125,6 +128,8 @@ def main():
     cmd = [args.cli, "classify", args.model, "--device", args.device]
     if not args.single:
         cmd.append("--jsonl")
+    if args.batch_tokens:
+        cmd.extend(["--batch-tokens", str(args.batch_tokens)])
     if args.structured:
         cmd.append("--structured")
     if args.window:

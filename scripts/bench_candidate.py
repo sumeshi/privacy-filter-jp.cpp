@@ -7,7 +7,7 @@ from statistics import median
 import time
 
 from eval_gguf import micro_f1, preserves_coverage, run_cli
-from eval_spans import load, mask_metrics
+from eval_spans import load, mask_metrics, span_set
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -33,6 +33,7 @@ def main():
     flags = ["classify", args.model, "--device", "cpu", "--structured", "--jsonl",
              "--label-threshold", "private_address=0.85"]
     commands = {"baseline": [args.baseline, *flags], "candidate": [args.cli, *flags]}
+    commands["packed"] = [args.cli, *flags, "--batch-tokens", "256"]
     sets = {k: load(ROOT / "datasets/benchmark" / (k + ".jsonl")) for k in ("eval2", "formats")}
     records = sets["eval2"] + sets["formats"]
     times = {k: [] for k in commands}
@@ -59,6 +60,9 @@ def main():
     lost = False
     for split, gold in sets.items():
         end = start + len(gold)
+        changed = sum(span_set(a) != span_set(b)
+                      for a, b in zip(results["candidate"][start:end], results["packed"][start:end], strict=True))
+        report(f"{split} records with different labels or offsets after packing: {changed}/{len(gold)}")
         for name, rows in results.items():
             pred = rows[start:end]
             m = mask_metrics(gold, pred)

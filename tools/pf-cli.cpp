@@ -200,6 +200,7 @@ static int usage(int rc = 2) {
         "\n"
         "note:\n"
         "  --jsonl      process one {\"text\":\"...\"} per line with one model load\n"
+        "  --batch-tokens N  pack short JSONL records (1-1024, buffered, off by default)\n"
         "  --structured add email, URL, Japanese phone and key=value rules\n"
         "  --label-threshold private_email=0.4  override a label threshold (repeatable)\n"
         "  --window N|auto    forward window in tokens (default 4096)\n"
@@ -218,6 +219,7 @@ struct text_cli_args {
     bool labels = false;
     bool jsonl = false;
     bool structured = false;
+    int batch_tokens = 0;
     int window = 4096;
     int threads = 0;
     std::map<std::string, float, std::less<>> thresholds;
@@ -252,6 +254,13 @@ static bool parse_text_args(int argc, char ** argv, int model_i, text_cli_args &
             out.thresholds[label] = v;
         } else if (a == "--jsonl") {
             out.jsonl = true;
+        } else if (a == "--batch-tokens") {
+            if (++i >= argc) return false;
+            const std::string v = argv[i];
+            const auto end = v.data() + v.size();
+            const auto parsed = std::from_chars(v.data(), end, out.batch_tokens);
+            if (parsed.ec != std::errc() || parsed.ptr != end ||
+                out.batch_tokens < 1 || out.batch_tokens > 1024) return false;
         } else if (a == "--structured") {
             out.structured = true;
         } else if (a == "--window" || a == "--threads") {
@@ -283,7 +292,7 @@ static bool parse_text_args(int argc, char ** argv, int model_i, text_cli_args &
             else out.device = a;
         }
     }
-    return true;
+    return !out.batch_tokens || out.jsonl;
 }
 
 static bool read_stdin(std::string & text) {
@@ -295,19 +304,8 @@ static bool read_stdin(std::string & text) {
     return true;
 }
 
-static bool process_text(pf_ctx * ctx, const text_cli_args & a, const std::string & text, bool classify) {
-    if (text.size() > INT32_MAX) {
-        std::fprintf(stderr, "input too large for 32-bit offsets\n");
-        return false;
-    }
-    std::vector<pf_entity> ents;
-    float minimum = a.threshold;
-    for (const auto & entry : a.thresholds) minimum = std::min(minimum, entry.second);
-    if (pf::classify_candidates(ctx, text.data(), text.size(), minimum, ents) != 0) {
-        const char * err = pf_last_error(ctx);
-        std::fprintf(stderr, "classify: %s\n", err ? err : "allocation failure");
-        return false;
-    }
+static bool write_result(const text_cli_args & a, const std::string & text, bool classify,
+                         std::vector<pf_entity> & ents) {
     if (!a.thresholds.empty()) {
         ents.erase(std::remove_if(ents.begin(), ents.end(), [&](const pf_entity & e) {
             const auto it = a.thresholds.find(pf::normalized_label(e.label));
@@ -343,31 +341,62 @@ static int run_text_mode(bool classify_mode, int argc, char ** argv, int model_i
         return 1;
     }
     pf_set_window(ctx.get(), a.window);
+    float minimum = a.threshold;
+    for (const auto & entry : a.thresholds) minimum = std::min(minimum, entry.second);
+    auto fail = [&]() {
+        const char * err = pf_last_error(ctx.get());
+        std::fprintf(stderr, "classify: %s\n", err ? err : "invalid input size or allocation failure");
+        return false;
+    };
+    auto process = [&](const std::string & text) {
+        std::vector<pf_entity> ents;
+        if (pf::classify_candidates(ctx.get(), text.data(), text.size(), minimum, ents) != 0) return fail();
+        return write_result(a, text, classify_mode, ents);
+    };
     std::string line;
     if (!a.jsonl) {
         if (!read_stdin(line)) {
             std::fprintf(stderr, "failed to read stdin\n");
             return 1;
         }
-        return process_text(ctx.get(), a, line, classify_mode) ? 0 : 1;
+        return process(line) ? 0 : 1;
     }
 
+    // Bound the read-ahead even for empty records and large individual documents.
+    std::vector<std::string> pending;
+    size_t bytes = 0;
+    auto flush = [&]() {
+        if (pending.empty()) return true;
+        std::vector<std::vector<pf_entity>> results;
+        if (pf::classify_batch(ctx.get(), pending, a.batch_tokens, minimum, results) != 0) return fail();
+        for (size_t j = 0; j < pending.size(); ++j)
+            if (!write_result(a, pending[j], classify_mode, results[j])) return false;
+        pending.clear();
+        bytes = 0;
+        return true;
+    };
     size_t number = 0;
     while (std::getline(std::cin, line)) {
         ++number;
         std::string error;
         const auto row = Json::parse(line, error);
         if (!error.empty() || !row["text"].is_string()) {
+            if (!flush()) return 1;
             // Parser diagnostics may include raw input. Never echo PII on error.
             std::fprintf(stderr, "line %zu: expected a JSON object with a text string\n", number);
             return 1;
         }
-        if (!process_text(ctx.get(), a, row["text"].string_value(), classify_mode)) {
+        const auto & text = row["text"].string_value();
+        if (a.batch_tokens && text.size() <= 65536) {
+            pending.push_back(text);
+            bytes += text.size();
+            if ((pending.size() >= 64 || bytes >= 65536) && !flush()) return 1;
+        } else if (!flush() || !process(text)) {
             std::fprintf(stderr, "line %zu: processing failed\n", number);
             return 1;
         }
     }
-    return std::cin.eof() && !std::cin.bad() ? 0 : 1;
+    return flush() && std::cin.eof() && !std::cin.bad() ? 0 : 1;
 }
 
 int main(int argc, char ** argv) {

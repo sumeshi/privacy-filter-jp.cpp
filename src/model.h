@@ -65,8 +65,9 @@ struct model {
     // Single forward pass over ids[0..n): logits out is [n, n_cls] row-major.
     // If taps != nullptr, capture every named tap (slower: marks them as
     // graph outputs so the allocator cannot reuse their buffers).
+    // For packed short records, positions reset at each document boundary.
     bool forward(const int32_t * ids, int64_t n, std::vector<float> & logits,
-                 tap_map * taps = nullptr);
+                 tap_map * taps = nullptr, const int32_t * positions = nullptr);
 
   private:
     bool realize_weights();
@@ -83,6 +84,6 @@ inline bool swa_visible(int64_t p0, int64_t p1, int64_t radius) {
 // dst is [n, n] row-major: row p1 (query) x col p0 (key), 0 = visible,
 // -INF = masked. Matches HF create_bidirectional_sliding_window_mask
 // (|q - kv| <= config.sliding_window).
-void fill_swa_mask(float * dst, int64_t n, int64_t radius);
+void fill_swa_mask(float * dst, int64_t n, int64_t radius, const int32_t * positions = nullptr);
 
 } // namespace pf
