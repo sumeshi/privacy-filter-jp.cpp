@@ -131,6 +131,9 @@ including the original sensitive substrings and UTF-8 byte offsets.
 - `--threads 4` selects CPU threads. `--window auto` selects a forward limit
   from input length and reported memory, up to 8192 tokens on CPU and 16384
   on GPU. The default remains 4096. Use a fixed window on constrained hosts.
+  On long inputs, numerical differences across window sizes can affect
+  predictions, as observed with Q8. Use the same window (e.g. `--window 4096`)
+  for reproducible comparisons.
 
 Run `python3 scripts/eval_gguf.py --model model.gguf` from the repository root
 to measure the CLI on eval2, including character coverage and overmasking.
