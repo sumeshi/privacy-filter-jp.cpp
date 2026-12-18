@@ -112,23 +112,25 @@ bool ascii_equal(std::string_view text, std::string_view lower) {
     return true;
 }
 
-// Service identities are identifiers in a named field. Do not match
-// arbitrary "svc-..." substrings, statuses, email prefixes or prose.
+// Service names need a separator or digit. For receipt / account references
+// require a digit so statuses and descriptions do not qualify.
 size_t identifier_end(std::string_view t, size_t & start, bool require_digit) {
     char quote = 0;
     if (t[start] == '"' || t[start] == '\'') quote = t[start++];
     size_t i = start;
     bool marker = false;
     bool ends_alnum = false;
+    size_t chars = 0;
     while (i < t.size()) {
         const char c = ascii_form(t, i);
         const bool alnum = alpha(c) || digit(c);
         if (!alnum && (i == start || (c != '_' && c != '-' && c != '.'))) break;
         ends_alnum = alnum;
+        ++chars;
         marker |= require_digit ? digit(c) : !alpha(c);
         i += (unsigned char)t[i] < 128 ? 1 : 3;
     }
-    if (i - start < 3 || !marker || !ends_alnum) return 0;
+    if (chars < 3 || !marker || !ends_alnum) return 0;
     if (quote) return i < t.size() && t[i] == quote ? i : 0;
     if (i < t.size() && std::string_view(" \t\r\n,;&}").find(t[i]) == std::string_view::npos &&
         t.substr(i, 3) != "。" && t.substr(i, 3) != "、" && t.substr(i, 3) != "（" &&
@@ -144,7 +146,7 @@ constexpr size_t max_name_bytes = 48;
 // Recover at most one missed surname in a short, explicitly labelled roster.
 // Every other entry (at least two) must be a complete model-confirmed person.
 size_t roster_end(std::string_view text, size_t pos, const std::vector<detection> & hits, size_t & start) {
-    if (hits.size() < 2 || (pos && text[pos-1] != '\n')) return pos;
+    if (hits.size() < 2) return pos;
     size_t i = pos;
     skip_spaces(text, i);
     const size_t key = i;
@@ -181,7 +183,7 @@ size_t roster_end(std::string_view text, size_t pos, const std::vector<detection
         } else {
             const auto word = text.substr(begin, i - begin);
             if (missing != pos || word == "未定" || word == "欠席" || word == "調整中" ||
-                word == "代理" || word == "全員" || word == "なし") return pos;
+                word == "代理" || word == "全員") return pos;
             start = begin;
             missing = i;
         }
@@ -259,6 +261,7 @@ size_t field_end(std::string_view t, size_t pos, const char *& label, size_t & s
     skip_spaces(t, i);
     if (i < t.size() && (t[i] == '=' || t[i] == ':')) ++i;
     else if (t.substr(i, 3) == "：" || t.substr(i, 3) == "＝") i += 3;
+    else if (std::string_view(label) == "secret" && t.substr(i, 6) == "は「") i += 3;
     else return pos;
     skip_spaces(t, i);
     if (i == t.size()) return pos;
@@ -277,6 +280,18 @@ size_t field_end(std::string_view t, size_t pos, const char *& label, size_t & s
         size_t end = start;
         while (end < t.size() && t[end] != '\r' && t[end] != '\n' && t.substr(end, 3) != "」") ++end;
         return end > start && t.substr(end, 3) == "」" ? end : pos;
+    }
+    // Non-ASCII passwords are common in Japanese temporary access notices.
+    // Only accept a self-contained field with a digit. Ignore status phrases.
+    if (std::string_view(label) == "secret" && (unsigned char)t[i] >= 0xc2) {
+        start = i;
+        bool has_digit = false;
+        while (i < t.size() && (unsigned char)t[i] > ' ' && t[i] != ',' && t[i] != ';' &&
+               t.substr(i, 3) != "。" && t.substr(i, 3) != "、" && t.substr(i, 3) != "　") {
+            has_digit |= digit(ascii_form(t, i));
+            ++i;
+        }
+        return has_digit ? i : pos;
     }
     // Keep quoted strings intact, including spaces and escaped quotes.
     if (t[i] == '"' || t[i] == '\'') {
@@ -297,6 +312,12 @@ size_t field_end(std::string_view t, size_t pos, const char *& label, size_t & s
         skip_spaces(t, i);
     } else if (authorization) return pos;
     const size_t value = i;
+    // A URI-valued credential may have a query containing '&' and ';'.
+    if (t.substr(i, 8) == "https://" || t.substr(i, 7) == "http://") {
+        while (i < t.size() && t[i] > ' ' && t[i] <= '~' &&
+               std::string_view("<>\"'`").find(t[i]) == t.npos) ++i;
+        return i;
+    }
     while (i < t.size() && t[i] > ' ' && t[i] <= '~' && t[i] != '&' && t[i] != ';' &&
            t[i] != ',' && t[i] != '"' && t[i] != '\'') ++i;
     return i > value ? i : pos;
@@ -331,7 +352,11 @@ void add_structured(std::string_view t, std::vector<detection> & hits) {
             while (start && local(t[start-1])) --start;
             while (start < i && t[start] == '.') ++start;
             end = host_end(t, i + 1);
-            if (end == i + 1 || (!rules.empty() && start < (size_t) rules.back().end)) continue;
+            if (end == i + 1) continue;
+            // A phone-shaped email local part can already have matched. The
+            // whole email supersedes contained rules, never drop its domain.
+            while (!rules.empty() && start <= (size_t)rules.back().start) rules.pop_back();
+            if (!rules.empty()) start = std::max(start, (size_t)rules.back().end);
             label = "private_email";
         } else if (t[i] == '0' || t[i] == '+' || t.substr(i, 3) == "０" || t.substr(i, 3) == "＋") {
             end = phone_end(t, i);

@@ -94,6 +94,16 @@ int main() {
                    "９０９０－００００－００００ 電話：未登録 tel=090123456789 会員番号：未発行 "
                    "refresh_token_expires_in=600 client_secret_hint=word", hits);
     CHECK(hits.empty());
+    const std::string ambiguous = "TEL:08000004814@example.test 電話：0120-000-499+info@example.test "
+                                  "client_secret=https://example.test/k?a=1&b=2";
+    add_structured(ambiguous, hits);
+    CHECK(hits.size() == 3);
+    if (hits.size() == 3) {
+        CHECK(ambiguous.substr(hits[0].start, hits[0].end-hits[0].start) == "08000004814@example.test");
+        CHECK(ambiguous.substr(hits[1].start, hits[1].end-hits[1].start) == "0120-000-499+info@example.test");
+        CHECK(ambiguous.substr(hits[2].start, hits[2].end-hits[2].start) == "https://example.test/k?a=1&b=2");
+    }
+    hits.clear();
     const std::string more = "X-API-Key: demo+7==\n会員番号：ＡＢＣ\n受付ID：R-8127（済）\n"
                              "仮パスワード：「星のテスト 42!」\n\"clientSecret\":\"test/value==\"\n"
                              "refresh_token=demo.7&ok=true\n契約番号：０７１４８２\n";
@@ -103,6 +113,15 @@ int main() {
     CHECK(hits.size() == values.size());
     for (size_t i = 0; i < hits.size() && i < values.size(); ++i)
         CHECK(more.substr(hits[i].start, hits[i].end-hits[i].start) == values[i]);
+    hits.clear();
+    const std::string jp = "仮パスワードは「かりの 合言葉」です。\nパスワード：サンプル７９！\n"
+                           "パスワード：未設定\nパスワードの最小文字数：8文字";
+    add_structured(jp, hits);
+    CHECK(hits.size() == 2);
+    if (hits.size() == 2) {
+        CHECK(jp.substr(hits[0].start, hits[0].end-hits[0].start) == "かりの 合言葉");
+        CHECK(jp.substr(hits[1].start, hits[1].end-hits[1].start) == "サンプル７９！");
+    }
 
     for (std::string first : {"若林", "未定", "調整中", "外部の方"}) {
         const std::string text = "会合\n参加者：" + first + "、永井、花岡（議長）";
