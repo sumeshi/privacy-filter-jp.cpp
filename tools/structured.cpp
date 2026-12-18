@@ -1,7 +1,6 @@
 #include "structured.h"
 
-#include <algorithm>
-#include <string>
+#include <initializer_list>
 
 namespace pf::cli {
 namespace {
@@ -43,21 +42,71 @@ size_t phone_end(std::string_view t, size_t pos) {
                               prefix == "050-") ? i : pos;
 }
 
+void skip_spaces(std::string_view t, size_t & i) {
+    while (i < t.size() && (t[i] == ' ' || t[i] == '\t')) ++i;
+}
+
+bool ascii_equal(std::string_view text, std::string_view lower) {
+    if (text.size() != lower.size()) return false;
+    for (size_t i = 0; i < text.size(); ++i) {
+        char c = text[i];
+        if ('A' <= c && c <= 'Z') c += 'a' - 'A';
+        if (c != lower[i]) return false;
+    }
+    return true;
+}
+
 size_t field_end(std::string_view t, size_t pos, const char *& label, size_t & start) {
     size_t i = pos;
-    while (i < t.size() && (alpha(t[i]) || t[i] == '_')) ++i;
-    std::string key(t.substr(pos, i - pos));
-    for (auto & c : key) if ('A' <= c && c <= 'Z') c += 'a' - 'A';
-    if (key == "api_key" || key == "password" || key == "access_token" ||
-        key == "temporary_token" || key == "aws_secret_access_key") label = "secret";
-    else if (key == "customer_id" || key == "member_id" || key == "account_id" ||
-             key == "user_id" || key == "contract_no" || key == "order_id") label = "account_number";
+    bool authorization = false;
+    for (std::string_view name : {"APIキー", "パスワード", "認証トークン", "アクセストークン"}) {
+        if (t.substr(i, name.size()) == name) {
+            label = "secret";
+            i += name.size();
+            break;
+        }
+    }
+    if (!label) {
+        while (i < t.size() && (alpha(t[i]) || t[i] == '_')) ++i;
+        const auto key = t.substr(pos, i - pos);
+        authorization = ascii_equal(key, "authorization");
+        if (authorization || ascii_equal(key, "api_key") || ascii_equal(key, "private_api_key") ||
+            ascii_equal(key, "password") || ascii_equal(key, "access_token") ||
+            ascii_equal(key, "temporary_token") || ascii_equal(key, "aws_secret_access_key")) label = "secret";
+        else if (ascii_equal(key, "customer_id") || ascii_equal(key, "member_id") ||
+                 ascii_equal(key, "account_id") || ascii_equal(key, "user_id") ||
+                 ascii_equal(key, "contract_no") || ascii_equal(key, "order_id")) label = "account_number";
+        else return pos;
+    }
+    if (pos && i < t.size() && (t[i] == '"' || t[i] == '\'') && t[pos-1] == t[i]) ++i;
+    skip_spaces(t, i);
+    if (i < t.size() && (t[i] == '=' || t[i] == ':')) ++i;
+    else if (t.substr(i, 3) == "：") i += 3;
     else return pos;
-    if (i >= t.size() || t[i++] != '=') return pos;
+    skip_spaces(t, i);
+    if (i == t.size()) return pos;
+    // Keep quoted strings intact, including spaces and escaped quotes.
+    if (t[i] == '"' || t[i] == '\'') {
+        const char quote = t[i++];
+        start = i;
+        while (i < t.size() && t[i] != quote && t[i] != '\n' && t[i] != '\r') {
+            if (t[i] == '\\' && i + 1 < t.size() && (t[i+1] == quote || t[i+1] == '\\')) ++i;
+            ++i;
+        }
+        return i > start ? i : pos;
+    }
     start = i;
+    // Do not stop after the scheme in e.g. access_token=Bearer <token>.
+    const size_t scheme = ascii_equal(t.substr(i, 6), "bearer") ? 6 :
+                          ascii_equal(t.substr(i, 5), "basic") ? 5 : 0;
+    if (scheme && i + scheme < t.size() && (t[i+scheme] == ' ' || t[i+scheme] == '\t')) {
+        i += scheme;
+        skip_spaces(t, i);
+    } else if (authorization) return pos;
+    const size_t value = i;
     while (i < t.size() && t[i] > ' ' && t[i] <= '~' && t[i] != '&' && t[i] != ';' &&
            t[i] != ',' && t[i] != '"' && t[i] != '\'') ++i;
-    return i > start ? i : pos;
+    return i > value ? i : pos;
 }
 
 } // namespace
@@ -86,7 +135,8 @@ void add_structured(std::string_view t, std::vector<detection> & hits) {
         } else if (t[i] == '0') {
             end = phone_end(t, i);
             label = "private_phone";
-        } else if (alpha(t[i]) && (!i || (!local(t[i-1]) && t[i-1] != '@'))) {
+        } else if ((alpha(t[i]) || (unsigned char) t[i] >= 0xc2) &&
+                   (!i || (!local(t[i-1]) && t[i-1] != '@'))) {
             end = field_end(t, i, label, start);
         }
         if (end > i) {

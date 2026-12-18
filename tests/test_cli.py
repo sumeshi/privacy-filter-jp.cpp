@@ -53,6 +53,11 @@ class CliTests(unittest.TestCase):
         proc = self.cli("redact", "--structured", "--jsonl", data=data)
         self.assertEqual(json.loads(proc.stdout), {"text": "***"})
 
+    def test_redact_keeps_no_bearer_value(self):
+        text = 'access_token=Bearer DEMO_TOKEN_1234\n"password": "sample p@ss"\nAPIキー：test=='
+        proc = self.cli("redact", "--structured", "--threshold", "1", data=text)
+        self.assertEqual(proc.stdout, 'access_token=***\n"password": "***"\nAPIキー：***\n')
+
 
 if __name__ == "__main__":
     unittest.main()

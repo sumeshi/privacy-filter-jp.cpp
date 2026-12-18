@@ -125,7 +125,8 @@ including the original sensitive substrings and UTF-8 byte offsets.
   threshold (default 0.5). Use the eight canonical label names.
 - `--structured` supplements model predictions with rules for common ASCII
   emails, HTTP(S) URLs, domestic Japanese phone numbers with hyphens and
-  selected fields such as `customer_id=` and `api_key=`. Rules bypass model
+  selected fields such as `customer_id=`, `APIキー：` and `Authorization: Bearer`.
+  Rules bypass model
   thresholds and carry `"source":"rule"` with a fixed `"score":1`. Check for
   false positives and partial matches on your own formats.
 - `--threads 4` selects CPU threads. `--window auto` selects a forward limit

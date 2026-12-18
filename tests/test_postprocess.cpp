@@ -51,6 +51,23 @@ int main() {
     add_structured("status=200 build_id=abc price=3000 123-1234-5678 a@b https://", hits);
     CHECK(hits.empty());
 
+    const std::string fields = "access_token=Bearer DEMO_TOKEN_1234\n"
+                               "Authorization: bEaReR\tDEMO_TOKEN_5678\n"
+                               "\"password\": \"a\\\" b\"\n"
+                               "APIキー：demo==\n顧客の認証トークン: test-123。";
+    add_structured(fields, hits);
+    const std::vector<std::string> secrets = {"Bearer DEMO_TOKEN_1234", "bEaReR\tDEMO_TOKEN_5678",
+                                             "a\\\" b", "demo==", "test-123"};
+    CHECK(hits.size() == secrets.size());
+    for (size_t i = 0; i < hits.size() && i < secrets.size(); ++i) {
+        CHECK(fields.substr(hits[i].start, hits[i].end - hits[i].start) == secrets[i]);
+        CHECK(std::string(hits[i].label) == "secret");
+    }
+    hits.clear();
+    add_structured("password_hint=abc パスワードは未設定\nAuthorization: pending\n"
+                   "password:\nstatus=200 api_key='' customer_id ： ", hits);
+    CHECK(hits.empty());
+
     // A rule absorbs fragments, but never drops a model span extending past the match.
     hits = {{{0, 1, .9f, "private_person"}}, {{2, 4, .6f, "private_email"}}, {{9, 19, .7f, "secret"}}};
     add_structured("X a@example.org END", hits);
