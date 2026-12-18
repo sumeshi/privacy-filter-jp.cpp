@@ -9,3 +9,5 @@ safetensors
 # convert.py reads safetensors/config/tokenizer and writes GGUF; it needs only
 # torch + safetensors + gguf (no transformers).
 gguf>=0.10
+# Trainer runtime for finetune_jp.py
+accelerate>=1.1

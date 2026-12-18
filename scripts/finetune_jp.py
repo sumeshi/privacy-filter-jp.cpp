@@ -18,8 +18,6 @@ are trained -- about 90M trainable params, chosen to fit comfortably in
 (catastrophic forgetting of the base model's other categories/languages).
 """
 import argparse
-import json
-import random
 import sys
 
 import torch
@@ -30,7 +28,10 @@ from transformers import (
     DataCollatorForTokenClassification,
     Trainer,
     TrainingArguments,
+    set_seed,
 )
+
+from training_data import load_training_rows, split_rows
 
 NEW_CATEGORIES = [
     "account_number",
@@ -68,13 +69,6 @@ def resolve_training_category(category: str, label2id: dict) -> str:
         if has_bioes_category(alias, label2id):
             return alias
     return category
-
-def load_training_rows(paths: list[str], skip_first_lines: int) -> list[dict]:
-    rows = []
-    for path in paths:
-        lines = [json.loads(line) for line in open(path, encoding="utf-8") if line.strip()]
-        rows += lines[skip_first_lines:]
-    return rows
 
 
 def extend_label_space(model, tokenizer):
@@ -189,7 +183,9 @@ def main() -> None:
     ap.add_argument("--epochs", type=float, default=6.0)
     ap.add_argument("--lr", type=float, default=3e-4)
     ap.add_argument("--batch-size", type=int, default=32)
-    ap.add_argument("--max-length", type=int, default=64)
+    ap.add_argument("--max-length", type=int, default=384)
+    ap.add_argument("--split", choices=["template", "text"], default="template")
+    ap.add_argument("--sampling", choices=["group_by_length", "random"], default="random")
     ap.add_argument("--val-fraction", type=float, default=0.1)
     ap.add_argument(
         "--skip-first-lines",
@@ -204,16 +200,19 @@ def main() -> None:
     ap.add_argument("--seed", type=int, default=0)
     args = ap.parse_args()
 
+    if args.skip_first_lines < 0:
+        ap.error("--skip-first-lines must be nonnegative")
+    rows = load_training_rows(args.data, args.skip_first_lines)
+    train_rows, val_rows = split_rows(rows, args.val_fraction, args.seed, args.split == "template")
+    print(f"unique: {len(rows)}  train: {len(train_rows)}  val: {len(val_rows)}", file=sys.stderr)
+
+    set_seed(args.seed)
+    bf16 = torch.cuda.is_available() and torch.cuda.is_bf16_supported()
     tokenizer = AutoTokenizer.from_pretrained(args.base_model)
-    model = AutoModelForTokenClassification.from_pretrained(args.base_model, dtype=torch.bfloat16)
+    model = AutoModelForTokenClassification.from_pretrained(
+        args.base_model, dtype=torch.bfloat16 if bf16 else torch.float32)
     model = extend_label_space(model, tokenizer)
     freeze_experts(model)
-
-    rows = load_training_rows(args.data, args.skip_first_lines)
-    random.Random(args.seed).shuffle(rows)
-    n_val = int(len(rows) * args.val_fraction)
-    val_rows, train_rows = rows[:n_val], rows[n_val:]
-    print(f"train: {len(train_rows)}  val: {len(val_rows)}", file=sys.stderr)
 
     label2id = model.config.label2id
     train_ds = SpanDataset(train_rows, tokenizer, label2id, args.max_length)
@@ -228,12 +227,15 @@ def main() -> None:
         learning_rate=args.lr,
         warmup_ratio=0.1,
         lr_scheduler_type="cosine",
-        eval_strategy="epoch",
+        seed=args.seed,
+        train_sampling_strategy=args.sampling,
+        eval_strategy="epoch" if val_rows else "no",
         save_strategy="no",
         logging_steps=20,
-        bf16=True,
+        bf16=bf16,
         report_to=[],
-        dataloader_num_workers=2,
+        dataloader_pin_memory=torch.cuda.is_available(),
+        dataloader_num_workers=2 if torch.cuda.is_available() else 0,
     )
     trainer = Trainer(
         model=model,
