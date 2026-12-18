@@ -42,7 +42,9 @@ const char * pf_last_error(const pf_ctx * ctx);
 void pf_set_window(pf_ctx * ctx, int32_t max_forward_tokens);
 
 // text -> entities. Returns 0 on success; *out is malloc'd, free with
-// pf_entities_free. Entities scoring below threshold are dropped.
+// pf_entities_free. Filtered private_person fragments separated by a single
+// space (ASCII or fullwidth) are joined using their minimum score. A secret
+// following a Bearer scheme includes the scheme in its byte range.
 int  pf_classify(pf_ctx * ctx, const char * text, size_t len, float threshold,
                  pf_entity ** out, size_t * n_out);
 void pf_entities_free(pf_entity * ents, size_t n);

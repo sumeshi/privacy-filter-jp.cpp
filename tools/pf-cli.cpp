@@ -300,24 +300,24 @@ static bool process_text(pf_ctx * ctx, const text_cli_args & a, const std::strin
         std::fprintf(stderr, "input too large for 32-bit offsets\n");
         return false;
     }
-    pf_entity * ents = nullptr;
-    size_t n = 0;
+    std::vector<pf_entity> ents;
     float minimum = a.threshold;
     for (const auto & entry : a.thresholds) minimum = std::min(minimum, entry.second);
-    if (pf_classify(ctx, text.data(), text.size(), minimum, &ents, &n) != 0) {
+    if (pf::classify_candidates(ctx, text.data(), text.size(), minimum, ents) != 0) {
         const char * err = pf_last_error(ctx);
         std::fprintf(stderr, "classify: %s\n", err ? err : "allocation failure");
         return false;
     }
-    std::vector<detection> hits;
-    hits.reserve(n);
-    for (size_t i = 0; i < n; ++i) {
-        const auto & e = ents[i];
-        const auto it = a.thresholds.find(pf::normalized_label(e.label));
-        if (e.score >= (it == a.thresholds.end() ? a.threshold : it->second))
-            hits.push_back({e, false});
+    if (!a.thresholds.empty()) {
+        ents.erase(std::remove_if(ents.begin(), ents.end(), [&](const pf_entity & e) {
+            const auto it = a.thresholds.find(pf::normalized_label(e.label));
+            return e.score < (it == a.thresholds.end() ? a.threshold : it->second);
+        }), ents.end());
     }
-    pf_entities_free(ents, n);
+    pf::finalize_spans(text, ents);
+    std::vector<detection> hits;
+    hits.reserve(ents.size());
+    for (const auto & e : ents) hits.push_back({e, false});
     if (a.structured) pf::cli::add_structured(text, hits);
 
     std::string result;

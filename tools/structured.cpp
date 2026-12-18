@@ -1,6 +1,7 @@
 #include "structured.h"
 
 #include <initializer_list>
+#include <unordered_set>
 
 namespace pf::cli {
 namespace {
@@ -56,9 +57,47 @@ bool ascii_equal(std::string_view text, std::string_view lower) {
     return true;
 }
 
+// Service identities are identifiers in a named field. Do not match
+// arbitrary "svc-..." substrings, statuses, email prefixes or prose.
+size_t service_end(std::string_view t, size_t & start) {
+    char quote = 0;
+    if (t[start] == '"' || t[start] == '\'') quote = t[start++];
+    size_t i = start;
+    bool marker = false;
+    while (i < t.size() && (alpha(t[i]) || digit(t[i]) || t[i] == '_' || t[i] == '-' || t[i] == '.')) {
+        marker |= !alpha(t[i]);
+        ++i;
+    }
+    if (i - start < 3 || !marker || !(alpha(t[start]) || digit(t[start])) ||
+        !(alpha(t[i-1]) || digit(t[i-1]))) return 0;
+    if (quote) return i < t.size() && t[i] == quote ? i : 0;
+    if (i < t.size() && std::string_view(" \t\r\n,;&}").find(t[i]) == std::string_view::npos &&
+        t.substr(i, 3) != "。") return 0;
+    return i;
+}
+
+// Repeated names in a note such as "(氏名様の内線)". Require both an exact
+// model-confirmed string in this document and an honorific at the new site.
+using name_set = std::unordered_set<std::string_view>;
+constexpr size_t max_name_bytes = 48;
+
+size_t repeated_name_end(std::string_view t, size_t pos, const name_set & names, size_t & start) {
+    if (names.empty()) return pos;
+    size_t i = pos + (t[pos] == '(' ? 1 : 3);
+    skip_spaces(t, i);
+    start = i;
+    for (size_t end = i + 1; end < t.size() && end - i <= max_name_bytes; ++end) {
+        if (t[end] == '\n' || t[end] == '\r') break;
+        if ((t.substr(end, 3) == "様" || t.substr(end, 6) == "さん" || t.substr(end, 3) == "氏") &&
+            names.count(t.substr(start, end - start))) return end;
+    }
+    return pos;
+}
+
 size_t field_end(std::string_view t, size_t pos, const char *& label, size_t & start) {
     size_t i = pos;
     bool authorization = false;
+    bool service = false;
     for (std::string_view name : {"APIキー", "パスワード", "認証トークン", "アクセストークン"}) {
         if (t.substr(i, name.size()) == name) {
             label = "secret";
@@ -67,13 +106,25 @@ size_t field_end(std::string_view t, size_t pos, const char *& label, size_t & s
         }
     }
     if (!label) {
+        for (std::string_view name : {"サービスアカウントID", "サービスアカウント", "対象アカウント",
+                                      "侵害アカウント", "影響を受けたアカウント", "アカウントID"}) {
+            if (t.substr(i, name.size()) == name) {
+                service = true;
+                label = "account_number";
+                i += name.size();
+                break;
+            }
+        }
+    }
+    if (!label) {
         while (i < t.size() && (alpha(t[i]) || t[i] == '_')) ++i;
         const auto key = t.substr(pos, i - pos);
         authorization = ascii_equal(key, "authorization");
+        service = ascii_equal(key, "service_account") || ascii_equal(key, "service_account_id");
         if (authorization || ascii_equal(key, "api_key") || ascii_equal(key, "private_api_key") ||
             ascii_equal(key, "password") || ascii_equal(key, "access_token") ||
             ascii_equal(key, "temporary_token") || ascii_equal(key, "aws_secret_access_key")) label = "secret";
-        else if (ascii_equal(key, "customer_id") || ascii_equal(key, "member_id") ||
+        else if (service || ascii_equal(key, "customer_id") || ascii_equal(key, "member_id") ||
                  ascii_equal(key, "account_id") || ascii_equal(key, "user_id") ||
                  ascii_equal(key, "contract_no") || ascii_equal(key, "order_id")) label = "account_number";
         else return pos;
@@ -85,6 +136,10 @@ size_t field_end(std::string_view t, size_t pos, const char *& label, size_t & s
     else return pos;
     skip_spaces(t, i);
     if (i == t.size()) return pos;
+    if (service) {
+        start = i;
+        return service_end(t, start);
+    }
     // Keep quoted strings intact, including spaces and escaped quotes.
     if (t[i] == '"' || t[i] == '\'') {
         const char quote = t[i++];
@@ -112,6 +167,12 @@ size_t field_end(std::string_view t, size_t pos, const char *& label, size_t & s
 } // namespace
 
 void add_structured(std::string_view t, std::vector<detection> & hits) {
+    name_set names;
+    for (const auto & e : hits) {
+        if (!e.rule && std::string_view(e.label) == "private_person" &&
+            (size_t) (e.end - e.start) <= max_name_bytes)
+            names.insert(t.substr(e.start, e.end - e.start));
+    }
     std::vector<detection> rules;
     for (size_t i = 0; i < t.size(); ++i) {
         size_t start = i, end = i;
@@ -135,6 +196,9 @@ void add_structured(std::string_view t, std::vector<detection> & hits) {
         } else if (t[i] == '0') {
             end = phone_end(t, i);
             label = "private_phone";
+        } else if (t[i] == '(' || t.substr(i, 3) == "（") {
+            end = repeated_name_end(t, i, names, start);
+            label = "private_person";
         } else if ((alpha(t[i]) || (unsigned char) t[i] >= 0xc2) &&
                    (!i || (!local(t[i-1]) && t[i-1] != '@'))) {
             end = field_end(t, i, label, start);
@@ -152,6 +216,8 @@ void add_structured(std::string_view t, std::vector<detection> & hits) {
     for (const auto & r : rules) {
         while (next < hits.size() && hits[next].start < r.start) merged.push_back(hits[next++]);
         if (!merged.empty() && merged.back().end >= r.end) continue;
+        if (std::string_view(r.label) == "private_person" &&
+            next < hits.size() && hits[next].start == r.start && hits[next].end >= r.end) continue;
         while (next < hits.size() && hits[next].end <= r.end) ++next;
         merged.push_back(r);
     }

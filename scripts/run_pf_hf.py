@@ -23,6 +23,7 @@ MERGE_GAP = 4  # chars: merge same-target spans, but only across whitespace-only
 # parentheses, slashes. Spaces are NOT separators (names contain internal
 # spaces: "高村　沙耶", "Taro Yamada").
 PERSON_SEPARATORS = re.compile(r"[、，,・／/（）()|｜]+")
+BEARER = re.compile(r"(?<![a-zA-Z0-9_])Bearer[ \t]+\Z", re.ASCII | re.IGNORECASE)
 
 
 def decode_bioes(labels: list[str], offsets: list[tuple[int, int]]) -> list[tuple[int, int, str]]:
@@ -64,7 +65,8 @@ def remap_and_merge(spans: list[tuple[int, int, str]], text: str) -> list[list]:
     mapped.sort(key=lambda x: x[0])
     merged: list[list] = []
     for s, e, label in mapped:
-        gap_is_space = merged and not text[merged[-1][1]:s].strip()
+        gap = text[merged[-1][1]:s] if merged else ""
+        gap_is_space = gap in ("", " ", "　") if label == "private_person" else not gap.strip()
         if merged and merged[-1][2] == label and s - merged[-1][1] <= MERGE_GAP and gap_is_space:
             merged[-1][1] = max(merged[-1][1], e)
         else:
@@ -99,6 +101,15 @@ def postprocess(spans: list[list], text: str) -> list[list]:
             if label == "private_date" and text.endswith("日の", ps, pe):
                 pe -= 1
             if ps < pe:
+                if label == "secret":
+                    last = out[-1][1] if out else 0
+                    scheme = BEARER.search(text, last, ps)
+                    if scheme:
+                        ps = scheme.start()
+                if (label == "private_person" and out and out[-1][2] == label
+                        and text[out[-1][1]:ps] in (" ", "　")):
+                    out[-1][1] = pe
+                    continue
                 out.append([ps, pe, label])
     return out
 

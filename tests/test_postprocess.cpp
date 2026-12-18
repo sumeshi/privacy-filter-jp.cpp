@@ -16,6 +16,31 @@ static std::string trim(const std::string & text, const char * label) {
 }
 
 int main() {
+    for (std::string gap : {" ", "　", "\n", "\t", "  ", "、", "（", "・"}) {
+        const std::string a = "若林", b = "理沙", text = a + gap + b;
+        std::vector<pf_entity> parts = {
+            {0, (int32_t)a.size(), .51f, "private_person"},
+            {(int32_t)(a.size()+gap.size()), (int32_t)text.size(), .98f, "private_person"}
+        };
+        pf::finalize_spans(text, parts);
+        if (gap == " " || gap == "　") {
+            CHECK(parts.size() == 1);
+            CHECK(parts[0].start == 0 && parts[0].end == (int32_t)text.size() && parts[0].score == .51f);
+        } else {
+            CHECK(parts.size() == 2);
+        }
+    }
+    for (std::string left : {"Bearer ", "bEARER\t", "notBearer ", "Bearer\n"}) {
+        std::string text = left + "demo==";
+        std::vector<pf_entity> parts = {{(int32_t)left.size(), (int32_t)text.size(), .9f, "PASSWORD"}};
+        pf::finalize_spans(text, parts);
+        CHECK(parts[0].start == (left == "Bearer " || left == "bEARER\t" ? 0 : (int32_t)left.size()));
+        CHECK(parts[0].end == (int32_t)text.size());
+    }
+    std::vector<pf_entity> mixed = {{0, 6, .88f, "private_person"}, {7, 12, .9f, "secret"}};
+    pf::finalize_spans("Bearer hello", mixed);
+    CHECK(mixed.size() == 2 && mixed[1].start == 7);
+
     for (const char * label : {"private_email", "private_url", "private_phone", "account_number",
                                "private_date", "EMAIL", "URL", "PHONE", "BANKACCOUNT", "DATE"}) {
         CHECK(trim("　: value　", label) == "value");
@@ -50,6 +75,31 @@ int main() {
     hits.clear();
     add_structured("status=200 build_id=abc price=3000 123-1234-5678 a@b https://", hits);
     CHECK(hits.empty());
+
+    const std::string services = "サービスアカウント：svc-export-073\n"
+                                 "\"service_account_id\": \"bot.fetch_16\"\n対象アカウント:sa-batch";
+    add_structured(services, hits);
+    const std::vector<std::string> ids = {"svc-export-073", "bot.fetch_16", "sa-batch"};
+    CHECK(hits.size() == ids.size());
+    for (size_t i = 0; i < hits.size() && i < ids.size(); ++i) {
+        CHECK(services.substr(hits[i].start, hits[i].end - hits[i].start) == ids[i]);
+        CHECK(std::string(hits[i].label) == "account_number");
+    }
+    hits.clear();
+    add_structured("service_account=pending\n対象アカウント:未定\n対象アカウント：abc- の確認\n"
+                   "対象アカウント：a-b/c\nservice=svc-test-01\nservice_account=\"", hits);
+    CHECK(hits.empty());
+    const std::string repeat = "若林様宛（若林様の直通） (若林さん)（若林） （秋山様）";
+    add_structured(repeat, hits);
+    CHECK(hits.empty());
+    hits.push_back({{0, 6, .83f, "private_person"}, false});
+    add_structured(repeat, hits);
+    CHECK(hits.size() == 3);
+    for (const auto & hit : hits) {
+        CHECK(repeat.substr(hit.start, hit.end - hit.start) == "若林");
+        CHECK(hit.rule == (hit.start != 0));
+    }
+    hits.clear();
 
     const std::string fields = "access_token=Bearer DEMO_TOKEN_1234\n"
                                "Authorization: bEaReR\tDEMO_TOKEN_5678\n"

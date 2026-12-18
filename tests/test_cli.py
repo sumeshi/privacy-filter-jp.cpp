@@ -58,6 +58,11 @@ class CliTests(unittest.TestCase):
         proc = self.cli("redact", "--structured", "--threshold", "1", data=text)
         self.assertEqual(proc.stdout, 'access_token=***\n"password": "***"\nAPIキー：***\n')
 
+    def test_structured_account_fields(self):
+        text = '対象アカウント：svc-sync-017\nservice_account_id="job_782"'
+        result = self.cli("redact", "--labels", "--structured", "--threshold", "1", data=text)
+        self.assertEqual(result.stdout, '対象アカウント：[ACCOUNT]\nservice_account_id="[ACCOUNT]"\n')
+
 
 if __name__ == "__main__":
     unittest.main()

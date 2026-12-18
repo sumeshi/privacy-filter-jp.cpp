@@ -92,11 +92,56 @@ void pf::trim_span(const char * text, int32_t & bstart, int32_t & bend, std::str
         std::memcmp(text + bend - 6, "日の", 6) == 0) bend -= 3;
 }
 
-int pf_classify(pf_ctx * ctx, const char * text, size_t len, float threshold,
-                pf_entity ** out, size_t * n_out) {
-    if (out) *out = nullptr;
-    if (n_out) *n_out = 0;
-    if (!ctx || !text || !out || !n_out) return -1;
+// Expand a detected credential to include an adjacent Bearer scheme. Do
+// not consume another entity, part of a longer word, or a previous line.
+static size_t bearer_start(std::string_view text, size_t start, size_t limit) {
+    size_t i = start;
+    while (i > limit && (text[i-1] == ' ' || text[i-1] == '\t')) --i;
+    constexpr std::string_view scheme = "bearer";
+    if (i == start || i < limit + scheme.size()) return start;
+    i -= scheme.size();
+    if (i) {
+        const char c = text[i-1];
+        if (('a' <= c && c <= 'z') || ('A' <= c && c <= 'Z') ||
+            ('0' <= c && c <= '9') || c == '_') return start;
+    }
+    for (size_t k = 0; k < scheme.size(); ++k) {
+        char c = text[i+k];
+        if ('A' <= c && c <= 'Z') c += 'a' - 'A';
+        if (c != scheme[k]) return start;
+    }
+    return i;
+}
+
+void pf::finalize_spans(std::string_view text, std::vector<pf_entity> & entities) {
+    size_t n = 0;
+    for (auto e : entities) {
+        const size_t prev_end = n ? (size_t) entities[n-1].end : 0;
+        const std::string_view label(e.label);
+        if (normalized_label(label) == "secret") {
+            e.start = (int32_t) bearer_start(text, e.start, prev_end);
+        }
+        // Keep the original model label. Do not join enumerations, lines or
+        // separate table columns. Names in parentheses are separate spans.
+        if (n && label == "private_person" && label == entities[n-1].label &&
+            prev_end < (size_t) e.start) {
+            const auto gap = text.substr(prev_end, e.start - prev_end);
+            if (gap == " " || gap == "　") {
+                auto & prior = entities[n-1];
+                prior.end = e.end;
+                prior.score = std::min(prior.score, e.score);
+                continue;
+            }
+        }
+        entities[n++] = e;
+    }
+    entities.resize(n);
+}
+
+int pf::classify_candidates(pf_ctx * ctx, const char * text, size_t len, float threshold,
+                            std::vector<pf_entity> & ents) {
+    ents.clear();
+    if (!ctx || !text || len > INT32_MAX) return -1;
     if (!ctx->error.empty()) return -1;
 
     const std::vector<pf::token_span> toks = ctx->tok.encode(text, len);
@@ -113,7 +158,6 @@ int pf_classify(pf_ctx * ctx, const char * text, size_t len, float threshold,
         return -1;
     }
 
-    std::vector<pf_entity> ents;
     ents.reserve(spans.size());
     for (const auto & sp : spans) {
         int32_t bstart = toks[sp.tok_begin].start;
@@ -146,7 +190,18 @@ int pf_classify(pf_ctx * ctx, const char * text, size_t len, float threshold,
         }
     }
 
+    return 0;
+}
+
+int pf_classify(pf_ctx * ctx, const char * text, size_t len, float threshold,
+                pf_entity ** out, size_t * n_out) {
+    if (out) *out = nullptr;
+    if (n_out) *n_out = 0;
+    if (!out || !n_out) return -1;
+    std::vector<pf_entity> ents;
+    if (pf::classify_candidates(ctx, text, len, threshold, ents) != 0) return -1;
     if (ents.empty()) return 0;
+    pf::finalize_spans({text, len}, ents);
     *out = (pf_entity *) malloc(ents.size() * sizeof(pf_entity));
     if (!*out) return -1;
     std::memcpy(*out, ents.data(), ents.size() * sizeof(pf_entity));
