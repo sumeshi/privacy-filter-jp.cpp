@@ -15,13 +15,15 @@ import numpy as np
 import gguf
 from gguf import GGMLQuantizationType as QT, GGUFValueType as VT
 
+EXPERT_WEIGHTS = ("ffn_gate_exps.weight", "ffn_up_exps.weight", "ffn_down_exps.weight")
+HEADER_FIELDS = {"GGUF.version", "GGUF.tensor_count", "GGUF.kv_count"}
+
 
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--in", dest="inp", required=True)
     ap.add_argument("--out", required=True)
-    ap.add_argument("--match", nargs="*",
-                    default=["ffn_gate_exps.weight", "ffn_up_exps.weight", "ffn_down_exps.weight"])
+    ap.add_argument("--match", nargs="*", default=EXPERT_WEIGHTS)
     args = ap.parse_args()
 
     r = gguf.GGUFReader(args.inp)
@@ -36,7 +38,12 @@ def main() -> int:
         VT.FLOAT64: w.add_float64, VT.BOOL: w.add_bool, VT.STRING: w.add_string,
     }
     for key, field in r.fields.items():
-        if key == "general.architecture":
+        # GGUFReader exposes the three header words as virtual fields. Writing
+        # them as metadata breaks subsequent reads with the Python GGUF reader.
+        if key == "general.architecture" or key in HEADER_FIELDS:
+            continue
+        if key == "general.file_type" and tuple(args.match) == EXPERT_WEIGHTS:
+            w.add_file_type(gguf.LlamaFileType.MOSTLY_Q8_0)
             continue
         val = field.contents()
         if field.types and field.types[0] == VT.ARRAY:
@@ -59,7 +66,7 @@ def main() -> int:
     w.write_kv_data_to_file()
     w.write_tensors_to_file()
     w.close()
-    print(f"wrote {args.out}: {len(r.tensors)} tensors ({n_q} quantized to Q8_0), {len(r.fields)} fields")
+    print(f"wrote {args.out}: {len(r.tensors)} tensors ({n_q} quantized to Q8_0)")
     return 0
 
 

@@ -56,7 +56,7 @@ jobs:
         run: ctest --preset ${{ matrix.preset }} -LE model
       - name: training data and evaluation tests
         run: |
-          python3 -m unittest discover -s tests -p test_workflow.py
+          python3 -m unittest discover -s tests
           python3 -m unittest discover -s datasets/jp-data/tests
           python3 datasets/jp-data/scripts/validate_jsonl.py --strict-duplicates datasets/jp-data/generated/*.jsonl --against datasets/benchmark/*.jsonl
       - name: unicode table regen check

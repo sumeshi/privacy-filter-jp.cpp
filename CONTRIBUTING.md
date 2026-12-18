@@ -5,7 +5,7 @@
 ```sh
 cmake --preset release && cmake --build --preset release -j
 ctest --preset release -LE model --no-tests=error
-python3 -m unittest discover -s tests -p test_workflow.py
+python3 -m unittest discover -s tests
 python3 -m unittest discover -s datasets/jp-data/tests
 # 対応する GGUF がある場合
 PF_TEST_GGUF=/path/to/model.gguf python3 tests/test_cli.py
@@ -39,7 +39,9 @@ python scripts/requant_q8.py --in privacy-filter-jp-f16.gguf \
 
 ## モデルのアップロード（Hugging Face）
 
-`scripts/publish_hf.py` を使う。**デフォルトは dry-run**（何もアップロードしない）。
+開発モデルは [develop 専用の公開手順](docs/finetuning-jp.md) に従い、`uv run python scripts/publish_candidate.py runs/jp-01 --upload` を使う。
+
+正式版には `scripts/publish_hf.py` を使う。**デフォルトは dry-run**（何もアップロードしない）。
 バージョン管理されたモデルカード `model-cards/privacy-filter-jp.md` が HF 側の
 README.md として一緒に同期されるので、カードを更新してからアップロードする。
 

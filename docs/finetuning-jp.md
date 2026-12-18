@@ -4,14 +4,15 @@
 
 ## 一括実行（develop）
 
-リポジトリのルートで、使用する GPU に合う PyTorch を仮想環境に用意してから実行します。Python 3.13 と CMake 3.25 以上を推奨します。
+リポジトリのルートで実行します。Python 3.13 と CMake 3.25 以上を推奨します。既存の `.venv` があれば `uv venv` は省略してください。
 
 ```sh
 git submodule update --init --recursive
 cmake --preset release
 cmake --build --preset release -j4
-python3 -m pip install -r scripts/requirements.txt
-python3 scripts/train_jp.py --out runs/jp-01
+uv venv --python 3.13
+uv pip install --torch-backend=auto -r scripts/requirements.txt
+uv run python scripts/train_jp.py --out runs/jp-01
 ```
 
 `train_jp.py` は同梱の合成データと benchmark/train に加えて日本郵便の CSV と Stockmark の ner.json を取得し、住所・人名・ログなどを生成します。出力先に既存のディレクトリは指定できません。データ検証後、OpenMed/privacy-filter-multilingual をベースに 3 エポック学習し、F16 と Q8 GGUF を出力してそれぞれ eval2 で評価します。外部へのアップロードは行いません。
@@ -148,7 +149,7 @@ python3 scripts/eval_gguf.py --model "$model" --label-threshold private_email=0.
 python3 scripts/eval_gguf.py --model "$model" --single --cli /path/to/old/pf-cli
 ```
 
-デフォルトの評価対象は eval2 です。`--tune` は閾値 0 の予測を 0.05 刻みで再集計し、ラベルごとに完全一致 F1、同点時は再現率、次に現行閾値との近さで候補を選びます。表示される本表は元の閾値の成績です。候補は別実行で検証してください。少数例への過適合を避け、設定確定後に限り `--gold datasets/benchmark/challenge2.jsonl` で集計します。ブラインド評価には `--tune` と行別の予測保存を使いません。
+デフォルトの評価対象は eval2 です。`--tune` は閾値 0 の予測を 0.05 刻みで再集計し、ラベルごとに完全一致 F1、同点時は再現率、次に現行閾値との近さで候補を選びます。現在の閾値で正解の PII を一部でも隠している予測を捨てる候補は除外します。さらに候補の組み合わせで CLI を再実行し、今まで隠せた正解の各文字をすべて隠せていて、micro F1 も低下しない場合だけ提案と比較表を表示します。実行には最大3回の推論を使います。`--out` に保存するのは元の閾値の結果です。少数例への過適合を避け、設定確定後に限り `--gold datasets/benchmark/challenge2.jsonl` で集計します。ブラインド評価には `--tune` と行別の予測保存を使いません。
 
 - PII character recall は正解の PII 文字のうち隠れた割合です。
 - fully masked spans と fully masked positive documents は正解の全範囲を隠せた割合を個々の span と PII を含む文書単位で集計します。
@@ -172,7 +173,29 @@ python3 scripts/eval_spans.py \
   --pred runs/pf-jp/eval2.pred.jsonl
 ```
 
-## GGUF 変換と公開
+## 学習済みの GGUF を評価して develop に公開
+
+手元の `runs/jp-01/` にある学習済みの2ファイルを使います。こちらの手順で再学習は行いません。
+
+```sh
+git pull --ff-only --recurse-submodules
+cmake --build --preset release -j4
+uv run python scripts/publish_candidate.py runs/jp-01
+```
+
+上のコマンドはローカル検証のみです。F16 と Q8 の構造・分類器・量子化形式を照合し、両方を CPU で `eval2` 評価します。使用する設定は `--structured --label-threshold private_address=0.85`、その他は既定の 0.5 です。住所閾値は eval2 に基づく候補で、CLI の既定値は変わりません。
+
+旧 Q8 のヘッダーが重複している場合、元の F16 から一時ファイルを再生成します。テンソル領域が元の Q8 とバイト単位で一致した場合だけ一時ファイルを使います。元ファイルは保持されます。作業用に Q8 1個分の空き容量が必要です。
+
+```sh
+# 未ログインの場合のみ。モデルリポジトリへの書き込み権限が必要です。
+uv run hf auth login
+uv run python scripts/publish_candidate.py runs/jp-01 --upload
+```
+
+`--upload` は検証後、[モデルリポジトリの develop](https://huggingface.co/sumeshi/privacy-filter-jp-GGUF/tree/develop) に GGUF 2点と実測値・SHA-256 を含む README だけを1コミットで送信し、リモートのハッシュを確認します。既存の main は変更しません。公開リポジトリでは develop も公開されます。評価用の本文、個別の予測、学習データは送信しません。設定を固定した後の最終評価に限り `--challenge2` を追加すると、集計結果もモデルカードに含めます。
+
+## リリース用 GGUF 変換と公開
 
 ```sh
 python3 scripts/convert.py \

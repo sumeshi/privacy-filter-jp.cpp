@@ -123,11 +123,16 @@ including the original sensitive substrings and UTF-8 byte offsets.
 
 - Repeat `--label-threshold private_email=0.4` for exceptions to the global
   threshold (default 0.5). Use the eight canonical label names.
+- The C API and CLI join retained `private_person` fragments across one ASCII
+  or fullwidth space, using the smaller score. Newlines, list separators and
+  parentheses keep names separate. A detected credential also covers its
+  adjacent `Bearer ` prefix.
 - `--structured` supplements model predictions with rules for common ASCII
   emails, HTTP(S) URLs, domestic Japanese phone numbers with hyphens and
   selected fields such as `customer_id=`, `APIキー：` and `Authorization: Bearer`.
-  Rules bypass model
-  thresholds and carry `"source":"rule"` with a fixed `"score":1`. Check for
+  It also recognizes service identifiers in labeled fields and exact
+  repetitions of detected names in parentheses with a Japanese honorific.
+  Rules bypass model thresholds and carry `"source":"rule"` with a fixed `"score":1`. Check for
   false positives and partial matches on your own formats.
 - `--threads 4` selects CPU threads. `--window auto` selects a forward limit
   from input length and reported memory, up to 8192 tokens on CPU and 16384
