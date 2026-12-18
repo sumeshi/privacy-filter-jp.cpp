@@ -31,7 +31,7 @@ from transformers import (
     set_seed,
 )
 
-from training_data import load_training_rows, split_rows
+from training_data import exclude_templates, load_training_rows, split_rows
 
 NEW_CATEGORIES = [
     "account_number",
@@ -185,6 +185,8 @@ def main() -> None:
     ap.add_argument("--batch-size", type=int, default=32)
     ap.add_argument("--max-length", type=int, default=384)
     ap.add_argument("--split", choices=["template", "text"], default="template")
+    ap.add_argument("--exclude-templates", nargs="+", metavar="BENCHMARK",
+                    help="drop benchmark template matches before splitting")
     ap.add_argument("--sampling", choices=["group_by_length", "random"], default="random")
     ap.add_argument("--val-fraction", type=float, default=0.1)
     ap.add_argument(
@@ -203,6 +205,10 @@ def main() -> None:
     if args.skip_first_lines < 0:
         ap.error("--skip-first-lines must be nonnegative")
     rows = load_training_rows(args.data, args.skip_first_lines)
+    if args.exclude_templates:
+        before = len(rows)
+        rows = exclude_templates(rows, args.exclude_templates)
+        print(f"excluded {before - len(rows)} benchmark template matches", file=sys.stderr)
     train_rows, val_rows = split_rows(rows, args.val_fraction, args.seed, args.split == "template")
     print(f"unique: {len(rows)}  train: {len(train_rows)}  val: {len(val_rows)}", file=sys.stderr)
 

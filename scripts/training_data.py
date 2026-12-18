@@ -42,6 +42,15 @@ def load_training_rows(paths: list[str], skip_first_lines: int) -> list[dict]:
     return list(unique.values())
 
 
+def exclude_templates(rows: list[dict], benchmarks: list[str]) -> list[dict]:
+    """Keep numerical variants and alternate PII values of evaluation cases out of training."""
+    reserved = set()
+    for path in benchmarks:
+        with open(path, encoding="utf-8") as f:
+            reserved.update(template(json.loads(line)) for line in f if line.strip())
+    return [row for row in rows if template(row) not in reserved]
+
+
 def split_rows(rows: list[dict], fraction: float, seed: int, by_template=True):
     if not rows or not 0 <= fraction < 1:
         raise ValueError("need nonempty training data and 0 <= val-fraction < 1")

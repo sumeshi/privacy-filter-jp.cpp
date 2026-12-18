@@ -10,7 +10,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 from eval_gguf import convert, preserves_coverage, run_cli, suggest
 from eval_spans import mask_metrics
 from run_pf_hf import postprocess, remap_and_merge
-from training_data import load_training_rows, split_rows, template
+from training_data import exclude_templates, load_training_rows, split_rows, template
 
 
 def row(text, *ranges):
@@ -89,6 +89,13 @@ class WorkflowTests(unittest.TestCase):
         self.assertFalse(set(map(template, train)) & set(map(template, val)))
         self.assertEqual((train, val), split_rows(rows, .25, 9))
         self.assertEqual(split_rows(rows, 0, 9)[1], [])
+
+    def test_exclude_benchmark_templates(self):
+        with tempfile.TemporaryDirectory() as d:
+            bench = Path(d) / "eval.jsonl"
+            bench.write_text(json.dumps(row("宛先:a", (3, 4))) + "\n" + json.dumps(row("v2.1")), encoding="utf-8")
+            rows = [row("宛先:bbbb", (3, 7)), row("v13.22"), row("合計13.22")]
+            self.assertEqual(exclude_templates(rows, [bench]), rows[2:])
 
     def test_deduplicate_before_split(self):
         with tempfile.TemporaryDirectory() as d:

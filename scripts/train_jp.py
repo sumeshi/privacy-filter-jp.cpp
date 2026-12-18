@@ -8,6 +8,7 @@ import sys
 ROOT = Path(__file__).resolve().parents[1]
 DATA = ROOT / "datasets/jp-data"
 BENCH = ROOT / "datasets/benchmark"
+EVAL_SETS = [BENCH / f"{name}.jsonl" for name in ("eval2", "formats", "challenge2")]
 
 
 def run(script, *args):
@@ -37,8 +38,7 @@ def prepare(out, args):
             *(docs_args if kind == "docs" else []))
         paths.append(path)
 
-    run(DATA / "scripts/validate_jsonl.py", *paths, "--against", BENCH / "eval2.jsonl",
-        BENCH / "formats.jsonl", BENCH / "challenge2.jsonl")
+    run(DATA / "scripts/validate_jsonl.py", *paths, "--against", *EVAL_SETS)
     return paths
 
 
@@ -70,7 +70,8 @@ def main():
     checkpoint = out / "model-ft"
     local = Path(args.base_model)
     run("scripts/finetune_jp.py", "--base-model", local.resolve() if local.is_dir() else args.base_model,
-        "--data", *paths, "--out", checkpoint, "--epochs", args.epochs, "--lr", "1e-4",
+        "--data", *paths, "--exclude-templates", *EVAL_SETS, "--out", checkpoint,
+        "--epochs", args.epochs, "--lr", "1e-4",
         "--batch-size", args.batch_size, "--max-length", 384, "--sampling", args.sampling)
 
     f16, q8 = (out / f"privacy-filter-jp-{kind}.gguf" for kind in ("f16", "q8"))
