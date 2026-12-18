@@ -15,6 +15,7 @@ jobs:
   # No model assets — build matrix, fast tests, generated-file checks.
   fast:
     strategy:
+      fail-fast: false
       matrix:
         include:
           # gcc-release builds the shipped CPU config: every ggml-cpu ISA variant
@@ -42,7 +43,15 @@ jobs:
       - name: build
         # -j4 (not unbounded -j): release-portable compiles 14 ggml-cpu ISA
         # variants; uncapped parallelism OOMs the 16 GB runner.
-        run: cmake --build --preset ${{ matrix.preset }} -j4
+        shell: bash
+        run: |
+          log="$RUNNER_TEMP/build.log"
+          if ! cmake --build --preset ${{ matrix.preset }} -j4 2>&1 | tee "$log"; then
+            # Surface compiler and linker errors directly on the check.
+            grep -m 8 -E 'error:|undefined reference|Killed|Error [1-9]' "$log" |
+              sed 's/^/::error::/' || true
+            exit 1
+          fi
       - name: test (model-independent)
         run: ctest --preset ${{ matrix.preset }} -LE model
       - name: training data and evaluation tests
