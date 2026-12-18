@@ -22,6 +22,7 @@
 #include "json11.hpp"
 #include <cassert>
 #include <cmath>
+#include <cstdint>
 #include <cstdlib>
 #include <cstdio>
 #include <limits>
@@ -31,6 +32,7 @@ namespace json11 {
 static const int max_depth = 200;
 
 using std::string;
+using std::uint8_t;
 using std::vector;
 using std::map;
 using std::make_shared;
