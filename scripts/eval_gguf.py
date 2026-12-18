@@ -8,7 +8,7 @@ import subprocess
 import sys
 import time
 
-from eval_spans import load, report, score, prf1, mask_metrics, report_mask
+from eval_spans import character_mask, load, report, score, prf1, mask_metrics, report_mask
 from labels import CATEGORY_MAP, OUR_LABELS
 
 
@@ -57,18 +57,45 @@ def filtered(rows, thresholds, fallback):
             for r in rows]
 
 
-def suggest(gold, pred, default):
-    """Optimize exact F1 on a development split; break ties toward recall, then default."""
+def preserves_coverage(gold, baseline, trial):
+    """Gains elsewhere cannot compensate for exposing a previously hidden character."""
+    for g, old, new in zip(gold, baseline, trial, strict=True):
+        if not g["text"] == old["text"] == new["text"]:
+            raise ValueError("text mismatch")
+        masks = map(character_mask, (g, old, new))
+        if any(pii and before and not after for pii, before, after in zip(*masks)):
+            return False
+    return True
+
+
+def suggest(gold, pred, default, baseline=None):
+    """Keep even partial or mislabeled matches that cover annotated PII."""
+    if baseline is None:
+        baseline = filtered(pred, {}, default)
+    ceiling = {}
+    for g, old in zip(gold, baseline, strict=True):
+        truth = character_mask(g)
+        for s in old["spans"]:
+            if any(truth[s["start"]:s["end"]]):
+                label = s["label"]
+                ceiling[label] = min(ceiling.get(label, 1), s["score"])
     best = {}
     for cutoff in sorted({i / 20 for i in range(21)} | {default}):
-        for label, c in score(gold, filtered(pred, {}, cutoff)).items():
-            if label not in OUR_LABELS or c["tp"] + c["fn"] == 0:
+        rows = baseline if cutoff >= default else pred
+        for label, c in score(gold, filtered(rows, {}, cutoff)).items():
+            if (label not in OUR_LABELS or c["tp"] + c["fn"] == 0 or
+                    cutoff > max(default, ceiling.get(label, 1))):
                 continue
             _, recall, f1 = prf1(c["tp"], c["fp"], c["fn"])
             candidate = (f1, recall, -abs(cutoff - default), cutoff)
             if label not in best or candidate > best[label]:
                 best[label] = candidate
     return {k: v[-1] for k, v in sorted(best.items()) if v[-1] != default}
+
+
+def micro_f1(gold, pred):
+    counts = score(gold, pred)
+    return prf1(*(sum(c[k] for c in counts.values()) for k in ("tp", "fp", "fn")))[2]
 
 
 def main():
@@ -95,8 +122,7 @@ def main():
     gold = load(args.gold)
     if not gold:
         ap.error("empty evaluation data")
-    cmd = [args.cli, "classify", args.model, "--device", args.device,
-           "--threshold", str(0 if args.tune else args.threshold)]
+    cmd = [args.cli, "classify", args.model, "--device", args.device]
     if not args.single:
         cmd.append("--jsonl")
     if args.structured:
@@ -109,17 +135,32 @@ def main():
         cmd.extend(["--label-threshold", spec])
 
     start = time.monotonic()
-    pred = run_cli(cmd, gold, args.single)
+    base_cmd = cmd + ["--threshold", str(args.threshold)]
+    pred = run_cli(base_cmd, gold, args.single)
     elapsed = time.monotonic() - start
     print(f"{len(gold)} documents in {elapsed:.3f}s including startup and JSON ({len(gold)/elapsed:.2f} docs/s)",
           file=sys.stderr)
     if args.tune:
-        changes = suggest(gold, pred, args.threshold)
-        print("Development-set suggestions (scores below use the original global threshold):")
-        print(" ".join(f"--label-threshold {k}={v:g}" for k, v in changes.items()) or "(no changes)")
-        pred = filtered(pred, {}, args.threshold)
+        print("Baseline (original global threshold)")
     report(score(gold, pred))
     report_mask(mask_metrics(gold, pred))
+    if args.tune:
+        raw = run_cli(cmd + ["--threshold", "0"], gold, args.single) if args.threshold else pred
+        changes = suggest(gold, raw, args.threshold, pred)
+        flags = [arg for k, v in changes.items() for arg in ["--label-threshold", f"{k}={v:g}"]]
+        # Filtering before name joining can change the output boundaries.
+        # Verify the combined settings in the actual CLI before recommending them.
+        if flags:
+            trial = run_cli(base_cmd + flags, gold, args.single)
+            if preserves_coverage(gold, pred, trial) and micro_f1(gold, trial) >= micro_f1(gold, pred):
+                print("\nVerified development-set suggestion")
+                print(" ".join(flags))
+                report(score(gold, trial))
+                report_mask(mask_metrics(gold, trial))
+            else:
+                print("No suggestion: runtime replay lost PII coverage or reduced micro F1.")
+        else:
+            print("No threshold changes suggested.")
     if args.out:
         with args.out.open("w", encoding="utf-8") as f:
             for row in pred:

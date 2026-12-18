@@ -92,6 +92,16 @@ def report(counts: dict[str, dict[str, int]]) -> None:
     print(f"macro F1 (unweighted mean over labels): {macro_f1:.3f}")
 
 
+def character_mask(row: dict) -> bytearray:
+    mask = bytearray(len(row["text"]))
+    for s in row["spans"]:
+        a, b = s["start"], s["end"]
+        if not 0 <= a < b <= len(mask):
+            raise ValueError("span outside text")
+        mask[a:b] = b"\x01" * (b - a)
+    return mask
+
+
 def mask_metrics(gold_rows: list[dict], pred_rows: list[dict]) -> dict[str, int]:
     """Coverage of the union of masks, independent of category or segmentation."""
     totals = dict(pii=0, covered=0, other=0, extra=0, spans=0, complete=0, positive_docs=0, safe_docs=0)
@@ -99,16 +109,7 @@ def mask_metrics(gold_rows: list[dict], pred_rows: list[dict]) -> dict[str, int]
         if gold["text"] != pred["text"]:
             raise ValueError("text mismatch")
         n = len(gold["text"])
-        masks = []
-        for row in (gold, pred):
-            mask = bytearray(n)
-            for s in row["spans"]:
-                a, b = s["start"], s["end"]
-                if not 0 <= a < b <= n:
-                    raise ValueError("span outside text")
-                mask[a:b] = b"\x01" * (b - a)
-            masks.append(mask)
-        truth, detected = masks
+        truth, detected = character_mask(gold), character_mask(pred)
         pii = sum(truth)
         covered = sum(a & b for a, b in zip(truth, detected))
         totals["pii"] += pii

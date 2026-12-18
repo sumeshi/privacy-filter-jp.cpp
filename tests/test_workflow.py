@@ -7,9 +7,9 @@ import unittest
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
-from eval_gguf import convert, run_cli, suggest
+from eval_gguf import convert, preserves_coverage, run_cli, suggest
 from eval_spans import mask_metrics
-from run_pf_hf import postprocess
+from run_pf_hf import postprocess, remap_and_merge
 from training_data import load_training_rows, split_rows, template
 
 
@@ -35,6 +35,16 @@ class WorkflowTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             convert("日🐱x", [dict(e, start=4)])
 
+    def test_names_and_bearer(self):
+        label = "private_person"
+        for gap in [" ", "　", "\n", "\t", "、", "（"]:
+            text = "星野" + gap + "誠"
+            spans = [[0, 2, label], [3, 4, label]]
+            result = postprocess(remap_and_merge(spans, text), text)
+            self.assertEqual(result, [[0, 4, label]] if gap in (" ", "　") else spans)
+        self.assertEqual(postprocess([[8, 11, "secret"]], "：bEarEr abc"), [[1, 11, "secret"]])
+        self.assertEqual(postprocess([[8, 11, "secret"]], "xBearer abc"), [[8, 11, "secret"]])
+
     def test_mask_union_and_negative(self):
         gold = [row("太郎様です", (0, 2), (3, 5)), row("OK")]
         pred = [row("太郎様です", (0, 1), (1, 3), (2, 4)), row("OK", (0, 1))]
@@ -59,6 +69,18 @@ class WorkflowTests(unittest.TestCase):
         for s, v in zip(pred[0]["spans"], [.43, .23]):
             s["score"] = v
         self.assertEqual(suggest(gold, pred, .5), {"private_email": .4})
+
+    def test_tune_keeps_partial_and_mislabeled_masks(self):
+        # A higher threshold improves exact F1 by discarding a useful fragment.
+        for label in ("private_email", "secret"):
+            gold = [row("ab cd!", (0, 2), (3, 5))]
+            gold[0]["spans"][1]["label"] = label
+            pred = [row("ab cd!", (0, 2), (3, 4), (5, 6))]
+            for s, v in zip(pred[0]["spans"], [.95, .61, .52]):
+                s["score"] = v
+            self.assertEqual(suggest(gold, pred, .5), {"private_email": .55})
+        self.assertFalse(preserves_coverage(gold, [row("ab cd!", (0, 2))],
+                                            [row("ab cd!", (3, 5))]))
 
     def test_templates_never_cross_splits(self):
         rows = [row(p + name, (2, 3)) for p in ["名:", "名：", "姓:", "姓："] for name in "甲乙"]
