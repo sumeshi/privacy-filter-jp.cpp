@@ -2,7 +2,7 @@ name: ci
 
 on:
   push:
-    branches: [master]   # PR branches run via pull_request; avoids double runs
+    branches: [master, develop]
   pull_request:
   workflow_dispatch:
 
@@ -45,6 +45,11 @@ jobs:
         run: cmake --build --preset ${{ matrix.preset }} -j4
       - name: test (model-independent)
         run: ctest --preset ${{ matrix.preset }} -LE model
+      - name: training data and evaluation tests
+        run: |
+          python3 -m unittest discover -s tests -p test_workflow.py
+          python3 -m unittest discover -s datasets/jp-data/tests
+          python3 datasets/jp-data/scripts/validate_jsonl.py --strict-duplicates datasets/jp-data/generated/*.jsonl --against datasets/benchmark/*.jsonl
       - name: unicode table regen check
         run: |
           python3 scripts/gen_unicode.py > /tmp/unicode_data.inc

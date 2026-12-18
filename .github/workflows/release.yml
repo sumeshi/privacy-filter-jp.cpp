@@ -55,6 +55,7 @@ jobs:
             ln -sf "$base" "$NAME/$link"
           done
           cp README.md LICENSE "$NAME/"
+          cp third_party/json11/LICENSE.txt "$NAME/LICENSE-json11.txt"
           ls -la "$NAME"
           tar czf "$NAME.tar.gz" "$NAME"
 
@@ -99,6 +100,7 @@ jobs:
             Where-Object { $_.Name -eq 'pf-cli.exe' -or $_.Extension -eq '.dll' } |
             Copy-Item -Destination $env:NAME
           Copy-Item README.md,LICENSE $env:NAME
+          Copy-Item third_party/json11/LICENSE.txt "$env:NAME/LICENSE-json11.txt"
           Get-ChildItem $env:NAME
           Compress-Archive -Path $env:NAME -DestinationPath "$env:NAME.zip"
 
