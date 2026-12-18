@@ -62,15 +62,18 @@ def main():
         end = start + len(gold)
         changed = sum(span_set(a) != span_set(b)
                       for a, b in zip(results["candidate"][start:end], results["packed"][start:end], strict=True))
-        report(f"{split} records with different labels or offsets after packing: {changed}/{len(gold)}")
+        summary = [f"{split} label/offset changes with packing {changed}/{len(gold)}"]
         for name, rows in results.items():
             pred = rows[start:end]
             m = mask_metrics(gold, pred)
             safe = preserves_coverage(gold, results["baseline"][start:end], pred)
-            report(f"{split} {name}: F1 {micro_f1(gold, pred):.4f}, PII {m['covered']}/{m['pii']}, "
-                   f"spans {m['complete']}/{m['spans']}, docs {m['safe_docs']}/{m['positive_docs']}, "
-                   f"extra {m['extra']}/{m['other']}, retained all previously covered PII: {safe}")
+            if name == "packed":
+                safe &= preserves_coverage(gold, results["candidate"][start:end], pred)
+            summary.append(f"{name} F1 {micro_f1(gold, pred):.4f}, PII {m['covered']}/{m['pii']}, "
+                           f"spans {m['complete']}/{m['spans']}, docs {m['safe_docs']}/{m['positive_docs']}, "
+                           f"extra {m['extra']}/{m['other']}, retained PII {safe}")
             lost |= not safe
+        report(" | ".join(summary))
         start = end
     if lost:
         raise SystemExit("Previously masked PII became visible.")

@@ -61,6 +61,7 @@ uv run python scripts/train_jp.py --out runs/jp-01
 | 長文複合文書（メール・フォーム・議事録等、複数 PII） | テンプレート合成（住所は生成済み住所 JSONL を再利用） | `datasets/jp-data/scripts/gen_synthetic_docs_jp.py` |
 | 負例（PII なし業務文） | 純テンプレート生成 | `datasets/jp-data/scripts/gen_synthetic_negative_jp.py` |
 | ログ / .env / key=value 形式の PII | 純テンプレート生成 | `datasets/jp-data/scripts/gen_synthetic_log_pii_jp.py` |
+| 名簿、折り返し連絡、受付記録、設定例、紛らわしい負例 | 合成データ各500件 | `datasets/jp-data/scripts/gen_synthetic_records_jp.py` |
 | 境界回帰ケース | 純テンプレート生成 | `datasets/jp-data/scripts/gen_synthetic_boundary_jp.py` |
 
 共有の架空 PII 値ライブラリは `datasets/jp-data/scripts/pii_values.py`（氏名 79×81 プール、電話番号は携帯/固定 2〜4 桁局番/050/0120/0570/+81/全角/括弧/区切りなし、日本特有 ID 8 種）。生成 JSONL の検証は `datasets/jp-data/scripts/validate_jsonl.py`（offset・ラベル・重複・ベンチマークへのリーク検査）。
@@ -102,11 +103,12 @@ python3 datasets/jp-data/scripts/gen_synthetic_negative_jp.py -n 2000 --seed 13
 python3 datasets/jp-data/scripts/gen_synthetic_docs_jp.py -n 3000 --seed 14 \
   --address-file datasets/jp-data/generated/synthetic_address_jp.jsonl
 python3 datasets/jp-data/scripts/gen_synthetic_log_pii_jp.py -n 1500 --seed 15
+python3 datasets/jp-data/scripts/gen_synthetic_records_jp.py -n 2500 --seed 16
 
 # 生成後の検証（offset・ラベル・ベンチマークへのリーク）
 python3 datasets/jp-data/scripts/validate_jsonl.py \
   datasets/jp-data/generated/*.jsonl \
-  --against datasets/benchmark/eval2.jsonl datasets/benchmark/challenge2.jsonl
+  --against datasets/benchmark/eval2.jsonl datasets/benchmark/formats.jsonl datasets/benchmark/challenge2.jsonl
 ```
 
 `gen_synthetic_docs_jp.py` は `--address-file` の住所プールを使うため、住所生成の後に実行する。ファイルを指定した場合、欠落や有効な住所がない場合はエラーになる（省略時のみ組み込みの架空住所を使う）。
@@ -130,11 +132,33 @@ python3 scripts/finetune_jp.py --base-model <base-hf-checkpoint> \
     datasets/jp-data/generated/synthetic_docs_jp.jsonl \
     datasets/jp-data/generated/synthetic_negative_jp.jsonl \
     datasets/jp-data/generated/synthetic_log_pii_jp.jsonl \
+    datasets/jp-data/generated/synthetic_records_jp.jsonl \
+  --exclude-templates datasets/benchmark/eval2.jsonl datasets/benchmark/formats.jsonl datasets/benchmark/challenge2.jsonl \
   --out runs/pf-jp/model-ft \
   --epochs 3 --lr 1e-4 --batch-size 8 --max-length 384
 ```
 
 12GB VRAM で OOM する場合は `--batch-size 4` に下げる。
+
+`train_jp.py` は上記の `--exclude-templates` を自動指定します。評価文との本文重複は検証時にエラーになります。さらに、PII をラベルに、数字列を共通記号に置き換えたときに評価文と同じ形になる行を、学習・検証の分割前に取り除きます。除外数のみを表示します。
+
+## 開発版 Q8 の比較
+
+公開した Q8 の重みを固定して比較できます。次のコマンドは `develop` のビルドと `uv` 環境を使用します。
+
+```sh
+uv run hf download sumeshi/privacy-filter-jp-GGUF privacy-filter-jp-q8.gguf \
+  --revision 78475438e390e339d3f019b8295dd0870943d34f --local-dir runs/q8-7847543
+model=runs/q8-7847543/privacy-filter-jp-q8.gguf
+uv run python scripts/eval_gguf.py --model "$model" --structured \
+  --label-threshold private_address=0.85 --batch-tokens 256 --gold datasets/benchmark/formats.jsonl
+```
+
+`formats.jsonl` は表記ゆれの確認用に別途作成した開発用64件（うち負例16件）です。`eval2` と同じく改善に使用します。新しい訓練データは次の学習から使われます。この Q8 は追加データの生成前に学習したものです。
+
+`uv run python scripts/bench_candidate.py --model "$model" --baseline /path/to/old/pf-cli` は旧版、現行版、現行版の `--batch-tokens 256` を同じ CPU 設定で比較します。各版を予熱してから `eval2` と `formats` の116件を交互の順で3回測定し、起動と JSON 処理を含む中央値を表示します。従来隠せていた正解の PII 文字が露出すると失敗します。予測本文は保存しません。
+
+GitHub Actions の `ci` で `develop` を選び `q8` を指定すると、モデルの SHA-256 を照合し、同一ランナー上で `7efb1ed` と比較します。`develop` への push 時は先頭コミットのメッセージに `[q8]` を含めても実行できます。最終評価時に限り `holdout`（push 時は `[holdout]` を併記）を指定すると `challenge2` の集計も実行します。
 
 ## GGUF の直接評価
 

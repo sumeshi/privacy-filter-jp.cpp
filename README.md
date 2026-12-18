@@ -128,12 +128,21 @@ including the original sensitive substrings and UTF-8 byte offsets.
   parentheses keep names separate. A detected credential also covers its
   adjacent `Bearer ` prefix.
 - `--structured` supplements model predictions with rules for common ASCII
-  emails, HTTP(S) URLs, domestic Japanese phone numbers with hyphens and
-  selected fields such as `customer_id=`, `APIキー：` and `Authorization: Bearer`.
-  It also recognizes service identifiers in labeled fields and exact
-  repetitions of detected names in parentheses with a Japanese honorific.
+  emails, HTTP(S) URLs, Japanese phone numbers (including fullwidth, parenthesized,
+  spaced and +81 formats) and fields such as `customer_id=`, `会員番号：`,
+  `X-API-Key` and `Authorization: Bearer`. Unseparated phone digits need a phone field.
+  Short attendance lists can recover one missing surname when the model
+  recognizes at least two others and every other entry is accounted for.
   Rules bypass model thresholds and carry `"source":"rule"` with a fixed `"score":1`. Check for
   false positives and partial matches on your own formats.
+- `--jsonl --batch-tokens 256` packs short records into one forward pass
+  (budget 1–1024). Each record keeps independent attention, positions and decoding.
+  Larger documents use the normal single-document path. This mode can buffer
+  up to 64 records. Omit the option for interactive, line-by-line requests.
+  Numerical differences across batch shapes can affect borderline detections.
+- CPU inference on Linux and macOS uses read-only file mappings when available.
+  Keep the GGUF file intact while it is mapped. Set `PF_NO_MMAP=1` to use
+  buffered loading.
 - `--threads 4` selects CPU threads. `--window auto` selects a forward limit
   from input length and reported memory, up to 8192 tokens on CPU and 16384
   on GPU. The default remains 4096. Use a fixed window on constrained hosts.
