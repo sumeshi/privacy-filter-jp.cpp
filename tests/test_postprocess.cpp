@@ -76,6 +76,51 @@ int main() {
     add_structured("status=200 build_id=abc price=3000 123-1234-5678 a@b https://", hits);
     CHECK(hits.empty());
 
+    for (std::string phone : {"０３－００００－０１２３", "045(000)8193", "０６（００００）５７４２",
+                              "0120-000-781", "0800-000-7612", "0570-001-002", "+81 3 0000 1090",
+                              "090 0000 4881", "+81-70-0000-7712", "+81 (0)90 0000 7682",
+                              "０８０００００３２１０", "05000000000"}) {
+        const std::string text = "📞電話番号＝　" + phone + "。";
+        hits.clear();
+        add_structured(text, hits);
+        CHECK(hits.size() == 1);
+        if (hits.size() == 1) {
+            CHECK(text.substr(hits[0].start, hits[0].end-hits[0].start) == phone);
+            CHECK(std::string_view(hits[0].label) == "private_phone");
+        }
+    }
+    hits.clear();
+    add_structured("0300000123 08000000123 ０９０００００４８３３ +81-90-0000-12345 0120-000-00 "
+                   "９０９０－００００－００００ 電話：未登録 tel=090123456789 会員番号：未発行 "
+                   "refresh_token_expires_in=600 client_secret_hint=word", hits);
+    CHECK(hits.empty());
+    const std::string more = "X-API-Key: demo+7==\n会員番号：ＡＢＣ\n受付ID：R-8127（済）\n"
+                             "仮パスワード：「星のテスト 42!」\n\"clientSecret\":\"test/value==\"\n"
+                             "refresh_token=demo.7&ok=true\n契約番号：０７１４８２\n";
+    add_structured(more, hits);
+    const std::vector<std::string> values = {"demo+7==", "R-8127", "星のテスト 42!", "test/value==",
+                                             "demo.7", "０７１４８２"};
+    CHECK(hits.size() == values.size());
+    for (size_t i = 0; i < hits.size() && i < values.size(); ++i)
+        CHECK(more.substr(hits[i].start, hits[i].end-hits[i].start) == values[i]);
+
+    for (std::string first : {"若林", "未定", "調整中", "外部の方"}) {
+        const std::string text = "会合\n参加者：" + first + "、永井、花岡（議長）";
+        hits.clear();
+        for (const char * name : {"永井", "花岡"}) {
+            int32_t at = (int32_t)text.find(name);
+            hits.push_back({{at, at + 6, .95f, "private_person"}, false});
+        }
+        auto one = std::vector<detection>{hits.front()};
+        add_structured(text, one);
+        CHECK(one.size() == 1);
+        add_structured(text, hits);
+        CHECK(hits.size() == (first == "若林" ? 3u : 2u));
+        if (hits.size() == 3) {
+            CHECK(hits[0].rule && text.substr(hits[0].start, hits[0].end-hits[0].start) == first);
+        }
+    }
+    hits.clear();
     const std::string services = "サービスアカウント：svc-export-073\n"
                                  "\"service_account_id\": \"bot.fetch_16\"\n対象アカウント:sa-batch";
     add_structured(services, hits);

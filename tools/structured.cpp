@@ -1,6 +1,8 @@
 #include "structured.h"
 
+#include <algorithm>
 #include <initializer_list>
+#include <string>
 #include <unordered_set>
 
 namespace pf::cli {
@@ -27,24 +29,77 @@ size_t host_end(std::string_view t, size_t start) {
     }
 }
 
-size_t phone_end(std::string_view t, size_t pos) {
-    if (t[pos] != '0' || (pos && (digit(t[pos-1]) || t[pos-1] == '-'))) return pos;
-    size_t i = pos;
-    for (int group = 0; group < 3; ++group) {
-        if (group && (i >= t.size() || t[i++] != '-')) return pos;
-        const size_t start = i;
-        while (i < t.size() && digit(t[i]) && i - start < 4) ++i;
-        if (i - start < (group == 2 ? 4u : 2u)) return pos;
+// Read phone punctuation and digits without changing offsets in the original UTF-8.
+char ascii_form(std::string_view t, size_t i) {
+    if (i >= t.size()) return 0;
+    if ((unsigned char)t[i] < 128) return t[i];
+    const auto s = t.substr(i, 3);
+    if (s >= "０" && s <= "９" && s.size() == 3) return '0' + (unsigned char)s[2] - 0x90;
+    if (s == "－" || s == "−" || s == "‐" || s == "–") return '-';
+    if (s == "（") return '(';
+    if (s == "）") return ')';
+    if (s == "＋") return '+';
+    if (s == "　") return ' ';
+    return 0;
+}
+
+size_t phone_end(std::string_view t, size_t pos, bool field = false) {
+    if (pos) {
+        const char prev = ascii_form(t, (unsigned char)t[pos-1] < 128 || pos < 3 ? pos-1 : pos-3);
+        if (digit(prev) || prev == '-' || prev == '+') return pos;
     }
-    if (i < t.size() && (digit(t[i]) || t[i] == '-')) return pos;
-    if (i - pos == 12) return i;
-    const auto prefix = t.substr(pos, 4);
-    return i - pos == 13 && (prefix == "090-" || prefix == "080-" || prefix == "070-" ||
-                              prefix == "050-") ? i : pos;
+    size_t i = pos;
+    auto take = [&](char c) {
+        if (ascii_form(t, i) != c) return false;
+        i += (unsigned char)t[i] < 128 ? 1 : 3;
+        return true;
+    };
+    const bool intl = take('+');
+    std::string prefix = "0";
+    if (intl) {
+        if (!take('8') || !take('1') || !(take('-') || take(' '))) return pos;
+        if (take('(') && !(take('0') && take(')'))) return pos;
+    } else if (!take('0')) return pos;
+    auto digits = [&](size_t limit) {
+        size_t count = 0;
+        while (count < limit && digit(ascii_form(t, i))) {
+            const char c = ascii_form(t, i);
+            if (prefix.size() < 4) prefix += c;
+            take(c);
+            ++count;
+        }
+        return count;
+    };
+    const size_t first = 1 + digits(field ? 10 : 3);
+    const bool mobile = prefix.substr(0, 3) == "090" || prefix.substr(0, 3) == "080" ||
+                        prefix.substr(0, 3) == "070" || prefix.substr(0, 3) == "050";
+    const char sep = ascii_form(t, i);
+    if (field && first >= 10) {
+        // Contiguous digits are ambiguous outside a named phone field.
+        if (first != (mobile ? 11u : 10u) || prefix[1] == '0') return pos;
+    } else {
+        if (first < 2 || first > 4 || (sep != '-' && sep != ' ' && sep != '(')) return pos;
+        take(sep);
+        const size_t middle = digits(4);
+        if (middle < 2 || !take(sep == '(' ? ')' : sep)) return pos;
+        const size_t last = digits(4);
+        const bool toll = first == 4 && middle == 3 &&
+            ((last == 3 && (prefix == "0120" || prefix == "0570")) ||
+             (last == 4 && prefix == "0800"));
+        if (!toll && !(last == 4 && (first + middle == 6 || (mobile && first == 3 && middle == 4))))
+            return pos;
+        if (sep != '-' && prefix[1] == '0') return pos;
+    }
+    const char after = ascii_form(t, i);
+    return digit(after) || after == '-' ? pos : i;
 }
 
 void skip_spaces(std::string_view t, size_t & i) {
-    while (i < t.size() && (t[i] == ' ' || t[i] == '\t')) ++i;
+    while (i < t.size()) {
+        if (t[i] == ' ' || t[i] == '\t') ++i;
+        else if (t.substr(i, 3) == "　") i += 3;
+        else break;
+    }
 }
 
 bool ascii_equal(std::string_view text, std::string_view lower) {
@@ -59,20 +114,25 @@ bool ascii_equal(std::string_view text, std::string_view lower) {
 
 // Service identities are identifiers in a named field. Do not match
 // arbitrary "svc-..." substrings, statuses, email prefixes or prose.
-size_t service_end(std::string_view t, size_t & start) {
+size_t identifier_end(std::string_view t, size_t & start, bool require_digit) {
     char quote = 0;
     if (t[start] == '"' || t[start] == '\'') quote = t[start++];
     size_t i = start;
     bool marker = false;
-    while (i < t.size() && (alpha(t[i]) || digit(t[i]) || t[i] == '_' || t[i] == '-' || t[i] == '.')) {
-        marker |= !alpha(t[i]);
-        ++i;
+    bool ends_alnum = false;
+    while (i < t.size()) {
+        const char c = ascii_form(t, i);
+        const bool alnum = alpha(c) || digit(c);
+        if (!alnum && (i == start || (c != '_' && c != '-' && c != '.'))) break;
+        ends_alnum = alnum;
+        marker |= require_digit ? digit(c) : !alpha(c);
+        i += (unsigned char)t[i] < 128 ? 1 : 3;
     }
-    if (i - start < 3 || !marker || !(alpha(t[start]) || digit(t[start])) ||
-        !(alpha(t[i-1]) || digit(t[i-1]))) return 0;
+    if (i - start < 3 || !marker || !ends_alnum) return 0;
     if (quote) return i < t.size() && t[i] == quote ? i : 0;
     if (i < t.size() && std::string_view(" \t\r\n,;&}").find(t[i]) == std::string_view::npos &&
-        t.substr(i, 3) != "。") return 0;
+        t.substr(i, 3) != "。" && t.substr(i, 3) != "、" && t.substr(i, 3) != "（" &&
+        t.substr(i, 3) != "／" && t.substr(i, 3) != "｜" && t.substr(i, 3) != "　") return 0;
     return i;
 }
 
@@ -80,6 +140,61 @@ size_t service_end(std::string_view t, size_t & start) {
 // model-confirmed string in this document and an honorific at the new site.
 using name_set = std::unordered_set<std::string_view>;
 constexpr size_t max_name_bytes = 48;
+
+// Recover at most one missed surname in a short, explicitly labelled roster.
+// Every other entry (at least two) must be a complete model-confirmed person.
+size_t roster_end(std::string_view text, size_t pos, const std::vector<detection> & hits, size_t & start) {
+    if (hits.size() < 2 || (pos && text[pos-1] != '\n')) return pos;
+    size_t i = pos;
+    skip_spaces(text, i);
+    const size_t key = i;
+    for (std::string_view s : {"出席者", "同席者", "参加者", "出席", "参加"}) {
+        if (text.substr(i, s.size()) == s) {
+            i += s.size();
+            break;
+        }
+    }
+    if (i == key) return pos;
+    skip_spaces(text, i);
+    if (text.substr(i, 3) == "：") i += 3;
+    else if (text.substr(i, 1) == ":") ++i;
+    else return pos;
+
+    auto hit = std::lower_bound(hits.begin(), hits.end(), i,
+                                [](const auto & e, size_t index) { return (size_t)e.start < index; });
+    int confirmed = 0;
+    size_t missing = pos;
+    for (int count = 0; count < 12; ++count) {
+        skip_spaces(text, i);
+        const size_t begin = i;
+        while (i + 3 <= text.size() && i - begin < 12) {
+            const auto c = text.substr(i, 3);
+            if ((c < "一" || c > "鿿") && c != "々") break;
+            i += 3;
+        }
+        if (i - begin < 6) return pos;
+        while (hit != hits.end() && (size_t)hit->end <= begin) ++hit;
+        if (hit != hits.end() && (size_t)hit->start < i) {
+            if ((size_t)hit->start != begin || (size_t)hit->end != i ||
+                std::string_view(hit->label) != "private_person") return pos;
+            ++confirmed;
+        } else {
+            const auto word = text.substr(begin, i - begin);
+            if (missing != pos || word == "未定" || word == "欠席" || word == "調整中" ||
+                word == "代理" || word == "全員" || word == "なし") return pos;
+            start = begin;
+            missing = i;
+        }
+        skip_spaces(text, i);
+        if (i == text.size() || text[i] == '\n' || text[i] == '\r' ||
+            text.substr(i, 3) == "（" || text[i] == '(')
+            return confirmed >= 2 ? missing : pos;
+        if (text[i] == ',' || text[i] == '/') ++i;
+        else if (text.substr(i, 3) == "、" || text.substr(i, 3) == "，" || text.substr(i, 3) == "・") i += 3;
+        else return pos;
+    }
+    return pos;
+}
 
 size_t repeated_name_end(std::string_view t, size_t pos, const name_set & names, size_t & start) {
     if (names.empty()) return pos;
@@ -98,33 +213,44 @@ size_t field_end(std::string_view t, size_t pos, const char *& label, size_t & s
     size_t i = pos;
     bool authorization = false;
     bool service = false;
-    for (std::string_view name : {"APIキー", "パスワード", "認証トークン", "アクセストークン"}) {
-        if (t.substr(i, name.size()) == name) {
-            label = "secret";
-            i += name.size();
-            break;
-        }
-    }
-    if (!label) {
-        for (std::string_view name : {"サービスアカウントID", "サービスアカウント", "対象アカウント",
-                                      "侵害アカウント", "影響を受けたアカウント", "アカウントID"}) {
-            if (t.substr(i, name.size()) == name) {
-                service = true;
-                label = "account_number";
-                i += name.size();
-                break;
+    bool reference = false;
+    auto match = [&](std::initializer_list<std::string_view> keys) {
+        for (auto key : keys) {
+            if (t.substr(i, key.size()) == key) {
+                i += key.size();
+                return true;
             }
         }
-    }
-    if (!label) {
-        while (i < t.size() && (alpha(t[i]) || t[i] == '_')) ++i;
+        return false;
+    };
+    if (match({"APIキー", "パスワード", "認証トークン", "アクセストークン", "シークレットキー"})) {
+        label = "secret";
+    } else if (match({"顧客番号", "顧客ID", "会員番号", "会員ID", "受付番号", "受付ID",
+                      "注文番号", "申請ID", "契約番号", "申込番号"})) {
+        reference = true;
+        label = "account_number";
+    } else if (match({"電話番号", "電話", "携帯", "連絡先", "折り返し先"})) {
+        label = "private_phone";
+    } else if (match({"サービスアカウントID", "サービスアカウント", "対象アカウント",
+                      "侵害アカウント", "影響を受けたアカウント", "アカウントID"})) {
+        service = true;
+        label = "account_number";
+    } else {
+        if (ascii_equal(t.substr(i, 9), "x-api-key")) i += 9;
+        else while (i < t.size() && (alpha(t[i]) || t[i] == '_')) ++i;
         const auto key = t.substr(pos, i - pos);
         authorization = ascii_equal(key, "authorization");
         service = ascii_equal(key, "service_account") || ascii_equal(key, "service_account_id");
+        reference = ascii_equal(key, "request_id");
         if (authorization || ascii_equal(key, "api_key") || ascii_equal(key, "private_api_key") ||
+            ascii_equal(key, "apikey") || ascii_equal(key, "x-api-key") ||
+            ascii_equal(key, "client_secret") || ascii_equal(key, "clientsecret") ||
+            ascii_equal(key, "refresh_token") || ascii_equal(key, "refreshtoken") ||
             ascii_equal(key, "password") || ascii_equal(key, "access_token") ||
             ascii_equal(key, "temporary_token") || ascii_equal(key, "aws_secret_access_key")) label = "secret";
-        else if (service || ascii_equal(key, "customer_id") || ascii_equal(key, "member_id") ||
+        else if (ascii_equal(key, "tel") || ascii_equal(key, "fax") || ascii_equal(key, "phone"))
+            label = "private_phone";
+        else if (service || reference || ascii_equal(key, "customer_id") || ascii_equal(key, "member_id") ||
                  ascii_equal(key, "account_id") || ascii_equal(key, "user_id") ||
                  ascii_equal(key, "contract_no") || ascii_equal(key, "order_id")) label = "account_number";
         else return pos;
@@ -132,13 +258,25 @@ size_t field_end(std::string_view t, size_t pos, const char *& label, size_t & s
     if (pos && i < t.size() && (t[i] == '"' || t[i] == '\'') && t[pos-1] == t[i]) ++i;
     skip_spaces(t, i);
     if (i < t.size() && (t[i] == '=' || t[i] == ':')) ++i;
-    else if (t.substr(i, 3) == "：") i += 3;
+    else if (t.substr(i, 3) == "：" || t.substr(i, 3) == "＝") i += 3;
     else return pos;
     skip_spaces(t, i);
     if (i == t.size()) return pos;
-    if (service) {
+    if (service || reference) {
         start = i;
-        return service_end(t, start);
+        return identifier_end(t, start, reference);
+    }
+    if (std::string_view(label) == "private_phone") {
+        if (t[i] == '"' || t[i] == '\'') ++i;
+        start = i;
+        const size_t end = phone_end(t, i, true);
+        return end == i ? pos : end;
+    }
+    if (t.substr(i, 3) == "「") {
+        start = i + 3;
+        size_t end = start;
+        while (end < t.size() && t[end] != '\r' && t[end] != '\n' && t.substr(end, 3) != "」") ++end;
+        return end > start && t.substr(end, 3) == "」" ? end : pos;
     }
     // Keep quoted strings intact, including spaces and escaped quotes.
     if (t[i] == '"' || t[i] == '\'') {
@@ -177,7 +315,9 @@ void add_structured(std::string_view t, std::vector<detection> & hits) {
     for (size_t i = 0; i < t.size(); ++i) {
         size_t start = i, end = i;
         const char * label = nullptr;
-        if (t.substr(i, 8) == "https://" || t.substr(i, 7) == "http://") {
+        if ((i == 0 || t[i-1] == '\n') && (end = roster_end(t, i, hits, start)) > i) {
+            label = "private_person";
+        } else if (t.substr(i, 8) == "https://" || t.substr(i, 7) == "http://") {
             const size_t host = i + (t[i+4] == 's' ? 8 : 7);
             end = host_end(t, host);
             if (end == host) continue;
@@ -193,10 +333,10 @@ void add_structured(std::string_view t, std::vector<detection> & hits) {
             end = host_end(t, i + 1);
             if (end == i + 1 || (!rules.empty() && start < (size_t) rules.back().end)) continue;
             label = "private_email";
-        } else if (t[i] == '0') {
+        } else if (t[i] == '0' || t[i] == '+' || t.substr(i, 3) == "０" || t.substr(i, 3) == "＋") {
             end = phone_end(t, i);
             label = "private_phone";
-        } else if (t[i] == '(' || t.substr(i, 3) == "（") {
+        } else if (t[i] == '(' || t.substr(i, 3) == "（" || t.substr(i, 3) == "「") {
             end = repeated_name_end(t, i, names, start);
             label = "private_person";
         } else if ((alpha(t[i]) || (unsigned char) t[i] >= 0xc2) &&
