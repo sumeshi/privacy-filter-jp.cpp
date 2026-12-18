@@ -2,6 +2,25 @@
 
 `privacy-filter-jp.cpp` の目的は、元の `privacy-filter.cpp` が持つ 8 カテゴリの PII 検知能力を維持しつつ、日本語住所・日本語氏名・日本語業務文脈の span 境界を fine-tuning で強化することです。
 
+## 一括実行（develop）
+
+リポジトリのルートで、使用する GPU に合う PyTorch を仮想環境に用意してから実行します。Python 3.13 と CMake 3.25 以上を推奨します。
+
+```sh
+git submodule update --init --recursive
+cmake --preset release
+cmake --build --preset release -j4
+python3 -m pip install -r scripts/requirements.txt
+python3 scripts/train_jp.py --out runs/jp-01
+```
+
+`train_jp.py` は同梱の合成データと benchmark/train に加えて日本郵便の CSV と Stockmark の ner.json を取得し、住所・人名・ログなどを生成します。出力先に既存のディレクトリは指定できません。データ検証後、OpenMed/privacy-filter-multilingual をベースに 3 エポック学習し、F16 と Q8 GGUF を出力してそれぞれ eval2 で評価します。外部へのアップロードは行いません。
+
+- 取得済みのファイルを使う場合は `--base-model /path/to/base --ken-all /path/to/utf_ken_all.csv --stockmark /path/to/ner.json` を指定します。`--synthetic-only` は日本郵便・Stockmark の取得を省略し、文書に少数のサンプル住所を使う動作確認用です。ベースモデルは別途必要です。
+- `--device cuda` は GGUF 評価用です。CUDA 対応ビルドには configure 時に `-DPF_CUDA=ON` を追加します。学習デバイスは Transformers が選択します。BF16 対応 CUDA では BF16、その他は FP32 を使います。
+- `--sampling group_by_length` は近い長さの文書をまとめ、動的パディングを減らします。サンプル順やバッチ内の構成も変わるため、標準の `--sampling random` と同じ条件で精度を比較してください。小型モデルでの CPU 検証では高速化と同時に検証損失の増加が見られました。
+- 分割前に全ファイルを通して同一テキストを一意化します。外側の空白差は吸収し、同一テキストへの矛盾するアノテーションはエラーになります。標準の `--split template` は PII の内容をラベルで、周囲の数字列を共通記号で置換して同じ形の文を同一グループに保持します。検証割合は概算です。生成元や言い換えまで分離する保証はありません。個別の `finetune_jp.py` で `--split text` を選ぶと一意化後に行単位で分割できます。
+
 ## 対象ラベル
 
 - `private_person`
@@ -54,7 +73,7 @@ git submodule update --init datasets/jp-data
 mkdir -p datasets/jp-data/generated runs/pf-jp
 
 python3 datasets/jp-data/scripts/gen_synthetic_address_jp.py \
-  --out datasets/jp-data/generated/synthetic_address_jp_4000.jsonl \
+  --out datasets/jp-data/generated/synthetic_address_jp.jsonl \
   -n 4000 --seed 3
 
 python3 datasets/jp-data/scripts/gen_synthetic_date_id_jp.py \
@@ -89,13 +108,13 @@ python3 datasets/jp-data/scripts/validate_jsonl.py \
   --against datasets/benchmark/eval2.jsonl datasets/benchmark/challenge2.jsonl
 ```
 
-`gen_synthetic_docs_jp.py` は `--address-file` の住所プールを使うため、住所生成の後に実行する（省略時は組み込みの架空住所にフォールバック）。
+`gen_synthetic_docs_jp.py` は `--address-file` の住所プールを使うため、住所生成の後に実行する。ファイルを指定した場合、欠落や有効な住所がない場合はエラーになる（省略時のみ組み込みの架空住所を使う）。
 
 純合成データは `datasets/jp-data/generated/` に同梱済みなので、fine-tuning の smoke run だけなら追加生成は不要です。住所データと Stockmark 変換データを使う場合だけ、上記スクリプトでローカル生成します。各生成スクリプトの `--out` は省略可能です。省略時は script 位置を基準に `datasets/jp-data/generated/` へ出力します。
 
 ## Fine-tuning
 
-ベースモデルからフルミックスで 1 回だけ学習する（既存 fine-tune の継続学習はしない）。`synthetic_address_jp_4000.jsonl` は 8000 版と重複クラスなので混ぜない。`--max-length 384` は長文複合文書（最大 ~470 文字 ≒ 0.6 token/文字）をカバーする値。
+ベースモデルからフルミックスで 1 回だけ学習する（既存 fine-tune の継続学習はしない）。`synthetic_address_jp.jsonl` は 8000 版と重複クラスなので混ぜない。`--max-length 384` は長文複合文書（最大 ~470 文字 ≒ 0.6 token/文字）をカバーする値。
 
 ```sh
 python3 scripts/finetune_jp.py --base-model <base-hf-checkpoint> \
@@ -116,16 +135,41 @@ python3 scripts/finetune_jp.py --base-model <base-hf-checkpoint> \
 
 12GB VRAM で OOM する場合は `--batch-size 4` に下げる。
 
-## 評価
+## GGUF の直接評価
+
+`eval_gguf.py` は Python 標準ライブラリとビルド済み CLI だけで動きます。通常は 1 プロセスに JSONL を渡します。CLI が返す UTF-8 バイト範囲を元の文字列と照合し、Unicode 文字位置と正規化ラベルに変換します。対象外のラベルもマスクされるため、誤検出の集計から除外しません。
+
+```sh
+model=runs/jp-01/privacy-filter-jp-f16.gguf
+python3 scripts/eval_gguf.py --model "$model"
+python3 scripts/eval_gguf.py --model "$model" --structured
+python3 scripts/eval_gguf.py --model "$model" --tune
+python3 scripts/eval_gguf.py --model "$model" --label-threshold private_email=0.4
+python3 scripts/eval_gguf.py --model "$model" --single --cli /path/to/old/pf-cli
+```
+
+デフォルトの評価対象は eval2 です。`--tune` は閾値 0 の予測を 0.05 刻みで再集計し、ラベルごとに完全一致 F1、同点時は再現率、次に現行閾値との近さで候補を選びます。表示される本表は元の閾値の成績です。候補は別実行で検証してください。少数例への過適合を避け、設定確定後に限り `--gold datasets/benchmark/challenge2.jsonl` で集計します。ブラインド評価には `--tune` と行別の予測保存を使いません。
+
+- PII character recall は正解の PII 文字のうち隠れた割合です。
+- fully masked spans と fully masked positive documents は正解の全範囲を隠せた割合を個々の span と PII を含む文書単位で集計します。
+- non-PII character overmask rate は正解の PII 以外の文字のうちマスクされた割合です。
+- 上記の指標は検出範囲の和集合を使い、ラベル違い・重複を区別しません。完全一致 F1 はラベルも照合します。未注釈の個人情報についての安全性は評価できません。
+
+`--out FILE` にはマスク前の全文が残ります。通常は集計結果のみを出力してください。旧 CLI は文字列のエスケープが不完全な場合があるため、JSON が壊れていれば評価を停止します。
+
+### HF チェックポイントの確認
+
+HF の argmax とスパン統合、GGUF の制約付き Viterbi と閾値処理は異なります。配布物の指標には上記の GGUF 直接評価を使います。
+
 
 ```sh
 python3 scripts/run_pf_hf.py --model runs/pf-jp/model-ft \
-  --input datasets/benchmark/challenge.jsonl \
-  --out runs/pf-jp/challenge.pred.jsonl
+  --input datasets/benchmark/eval2.jsonl \
+  --out runs/pf-jp/eval2.pred.jsonl
 
 python3 scripts/eval_spans.py \
-  --gold datasets/benchmark/challenge.jsonl \
-  --pred runs/pf-jp/challenge.pred.jsonl
+  --gold datasets/benchmark/eval2.jsonl \
+  --pred runs/pf-jp/eval2.pred.jsonl
 ```
 
 ## GGUF 変換と公開

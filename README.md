@@ -106,6 +106,36 @@ pf_free(ctx);
 
 `pf_classify` returns the detected spans (byte offsets, score, label). Spans below the threshold are dropped, and the result is freed with `pf_entities_free`.
 
+### Streaming and tuning on develop
+
+Use `--jsonl` to load the model once and flush one result per input line.
+
+```sh
+printf '%s\n' '{"text":"Mail:taro@example.test"}' '{"text":"first\nsecond"}' | \
+  ./pf-cli redact privacy-filter-jp-f16.gguf --jsonl --structured --labels
+```
+
+Each UTF-8 JSON object must have a string `text` field. Escape embedded line
+breaks as `\n`. Invalid records stop the stream with a nonzero exit and a line
+number on stderr. Earlier output remains valid. Redaction emits only a
+`{"text":"..."}` object per line. Classification emits one array per line,
+including the original sensitive substrings and UTF-8 byte offsets.
+
+- Repeat `--label-threshold private_email=0.4` for exceptions to the global
+  threshold (default 0.5). Use the eight canonical label names.
+- `--structured` supplements model predictions with rules for common ASCII
+  emails, HTTP(S) URLs, domestic Japanese phone numbers with hyphens and
+  selected fields such as `customer_id=` and `api_key=`. Rules bypass model
+  thresholds and carry `"source":"rule"` with a fixed `"score":1`. Check for
+  false positives and partial matches on your own formats.
+- `--threads 4` selects CPU threads. `--window auto` selects a forward limit
+  from input length and reported memory, up to 8192 tokens on CPU and 16384
+  on GPU. The default remains 4096. Use a fixed window on constrained hosts.
+
+Run `python3 scripts/eval_gguf.py --model model.gguf` from the repository root
+to measure the CLI on eval2, including character coverage and overmasking.
+See [training and evaluation](docs/finetuning-jp.md) for details.
+
 ## Labels
 
 The eight target labels are listed below. Their definitions live in [`label_space/jp-basic.json`](label_space/jp-basic.json).
@@ -139,7 +169,7 @@ This benchmark is still small and does not represent production accuracy. The la
 
 ## Fine-tuning
 
-The dataset design and full reproduction steps (data generation, fine-tuning, evaluation, GGUF conversion, and publishing) are documented in [`docs/finetuning-jp.md`](docs/finetuning-jp.md) (in Japanese). Japanese training-data generators live in the `datasets/jp-data` submodule. Generated or converted training JSONL files are not redistributed.
+The dataset design and full reproduction steps (data generation, fine-tuning, evaluation, GGUF conversion, and publishing) are documented in [`docs/finetuning-jp.md`](docs/finetuning-jp.md) (in Japanese). Japanese training-data generators live in the `datasets/jp-data` submodule. Only selected synthetic JSONL files are redistributed.
 
 ## License
 
@@ -147,6 +177,7 @@ This repository is licensed under the MIT License ([LICENSE](LICENSE)).
 
 ## Third-Party Licenses
 
+- [json11](https://github.com/dropbox/json11/tree/2df9473fb3605980db55ecddf34392a2e832ad35) (CLI JSON, [MIT](third_party/json11/LICENSE.txt))
 - Fork source [privacy-filter.cpp](https://github.com/localai-org/privacy-filter.cpp) (the inference engine): MIT License
 - [ggml](https://github.com/ggml-org/ggml) (submodule, inference-engine dependency): MIT License
 - Base model [OpenMed/privacy-filter-multilingual](https://huggingface.co/OpenMed/privacy-filter-multilingual) (a fine-tune of [OpenAI Privacy Filter](https://huggingface.co/openai/privacy-filter)): Apache License 2.0

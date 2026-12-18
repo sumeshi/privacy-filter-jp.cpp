@@ -104,6 +104,23 @@ pf_free(ctx);
 
 `pf_classify` は検出した span（バイトオフセット・スコア・ラベル）を返します。しきい値未満の span は除外され、結果は `pf_entities_free` で解放します。
 
+### 連続処理と検出の調整（develop）
+
+複数文書を処理するときは `--jsonl` でモデルを一度だけ読み込めます。UTF-8 の各行を独立した文書として処理し、結果を行ごとに出力します。
+
+```sh
+printf '%s\n' '{"text":"Mail:taro@example.test"}' '{"text":"一行目\n二行目"}' | \
+  ./pf-cli redact privacy-filter-jp-f16.gguf --jsonl --structured --labels
+```
+
+- 入力は文字列の `text` を持つ JSON オブジェクトです。文中の改行は `\n` にエスケープします。空行や不正なレコードで行番号を stderr に出して停止し、それまでの出力は残ります。
+- `redact` はマスク後の `{"text":"..."}` のみを返し、他の入力フィールドは転記しません。`classify` は従来どおり UTF-8 バイト位置と検出文字列を含む配列を返します。検出結果には個人情報が含まれます。
+- `--label-threshold private_email=0.4` で指定カテゴリの閾値だけを変更できます。8 ラベルの名前で複数指定できます。通常の閾値は 0.5 です。
+- `--structured` は ASCII のメール、HTTP(S) URL、ハイフン付き国内電話番号、一部の `customer_id=` や `api_key=` 形式を補足します。閾値はモデル検出に適用し、ルール検出には `"source":"rule"` と固定値 `"score":1` が付きます。表記や区切りによって誤検出・取りこぼしがあるため、実データで確認してください。
+- `--threads 4` は CPU スレッド数を指定します。`--window auto` は入力長とバックエンドが報告するメモリから上限を選びます。通常は 4096、auto では CPU 最大 8192、GPU 最大 16384 トークンです。メモリの厳しい環境では固定値を指定してください。
+
+開発用には [GGUF の直接評価と学習手順](docs/finetuning-jp.md) を参照してください。
+
 ## Labels
 
 対象とする 8 ラベルは次のとおりです。定義は [`label_space/jp-basic.json`](label_space/jp-basic.json) にあります。
@@ -137,7 +154,7 @@ pf_free(ctx);
 
 ## Fine-tuning
 
-データセットの設計方針と再現手順（学習データ生成・ファインチューニング・評価・GGUF 変換・公開）は [`docs/finetuning-jp.md`](docs/finetuning-jp.md) にまとめています。日本語学習データの生成スクリプトは `datasets/jp-data` submodule で管理し、生成・変換済みの学習 JSONL は再配布しません。
+データセットの設計方針と再現手順（学習データ生成・ファインチューニング・評価・GGUF 変換・公開）は [`docs/finetuning-jp.md`](docs/finetuning-jp.md) にまとめています。日本語学習データは `datasets/jp-data` submodule で管理し、純合成の一部だけを同梱しています。
 
 ## License
 
@@ -145,6 +162,7 @@ pf_free(ctx);
 
 ## Third-Party Licenses
 
+- [json11](https://github.com/dropbox/json11/tree/2df9473fb3605980db55ecddf34392a2e832ad35) (CLI JSON, [MIT](third_party/json11/LICENSE.txt))
 - フォーク元 [privacy-filter.cpp](https://github.com/localai-org/privacy-filter.cpp)（推論エンジン本体）: MIT License
 - [ggml](https://github.com/ggml-org/ggml)（サブモジュール、推論エンジンの依存）: MIT License
 - ベースモデル [OpenMed/privacy-filter-multilingual](https://huggingface.co/OpenMed/privacy-filter-multilingual)（[OpenAI Privacy Filter](https://huggingface.co/openai/privacy-filter) のファインチューニング）: Apache License 2.0

@@ -4,7 +4,11 @@
 
 ```sh
 cmake --preset release && cmake --build --preset release -j
-ctest --preset release            # モデル不要のテストのみ実行される
+ctest --preset release -LE model --no-tests=error
+python3 -m unittest discover -s tests -p test_workflow.py
+python3 -m unittest discover -s datasets/jp-data/tests
+# 対応する GGUF がある場合
+PF_TEST_GGUF=/path/to/model.gguf python3 tests/test_cli.py
 ```
 
 CI と配布バイナリは `release-portable` プリセット（全 CPU ISA バリアント + 実行時ディスパッチ）。
@@ -18,7 +22,7 @@ CI と配布バイナリは `release-portable` プリセット（全 CPU ISA バ
 - 学習は追加学習ではなく、ベースモデルからフルミックスで 1 回だけ回す（one-shot）。
 - `datasets/benchmark/challenge2.jsonl` はブラインド評価用。チューニング中に
   行単位のエラーを見ない。診断には `eval2.jsonl` を使う。
-- 評価は `scripts/run_pf_hf.py` → `scripts/eval_spans.py`。
+- GGUF の評価は `python3 scripts/eval_gguf.py --model <gguf>`。HF は `scripts/run_pf_hf.py` → `scripts/eval_spans.py`。
 
 Python 環境は `scripts/requirements.txt`（transformers / torch など）。
 

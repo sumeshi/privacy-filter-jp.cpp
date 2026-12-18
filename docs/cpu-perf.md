@@ -111,9 +111,18 @@ not the input:
 PyTorch (single-pass) grows O(n²) and OOMs by ~16k tokens; GGML holds ~2.9 GiB at
 131k. So the default W=4096 is a good fit for VRAM-constrained deployments.
 
-Raising W to cut the halo recompute is tempting but currently a **bad trade**: it
-OOMs by W=16384. Flash removed the O(n²) *scores*, but the sliding-window **mask
-is still a materialized `[n,n]` tensor** — the last O(n²) term.
+The original full-mask flash path ran out of memory by W=16384.
+The current banded path avoids that quadratic mask and builds one F16 mask
+per window, shared across layers. Keep the default W=4096 on memory-constrained
+hosts or select a larger fixed window with `--window 8192`.
+
+For automatic selection use CLI `--window auto`, C API `pf_set_window(ctx, 0)`,
+or `PF_WINDOW=auto` with pf-bench. With banding enabled the limit grows to
+8192 for longer inputs when the backend reports at least 1 GiB available,
+and to 16384 on GPU above 8192 tokens with at least 2 GiB available.
+This is a heuristic. On Unix ggml can report total physical memory for CPU,
+so use a fixed limit in small containers. Disabling banding keeps auto at
+4096. The original measurements below describe their stated hardware.
 
 ### Banded mask (prototype, `pf-banded-proto`)
 
