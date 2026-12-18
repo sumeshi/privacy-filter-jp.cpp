@@ -2,9 +2,11 @@
 """Check a local train_jp run and publish its GGUF pair to the HF develop branch.
 
 Dry runs are offline. Only the two GGUFs and a fresh model card are uploaded.
+Uploads use HTTP (LFS) by default. Set HF_HUB_DISABLE_XET=0 to opt into Xet.
 """
 import argparse
 import hashlib
+import os
 from pathlib import Path
 import subprocess
 import sys
@@ -147,7 +149,10 @@ def main():
         if not path.is_file():
             ap.error(f"missing file: {path}")
     if args.upload:
-        from huggingface_hub import HfApi, CommitOperationAdd, get_token
+        # Hub reads this once at import. Xet can fail with ENOENT during
+        # session setup, before it receives either GGUF path (e.g. on WSL).
+        os.environ.setdefault("HF_HUB_DISABLE_XET", "1")
+        from huggingface_hub import HfApi, CommitOperationAdd, constants, get_token
         if not get_token():
             ap.error("run 'uv run hf auth login' locally with write access to " + REPO)
     with tempfile.TemporaryDirectory(dir=args.run) as temp:
@@ -159,6 +164,8 @@ def main():
         results = evaluate(args.cli.resolve(), files, args.challenge2)
         card = model_card(digests, results)
         if args.upload:
+            if constants.HF_HUB_DISABLE_XET:
+                print("Uploading via HTTP (LFS) with Xet disabled...", flush=True)
             publish(HfApi(token=True), CommitOperationAdd, files, digests, card)
         else:
             print("Dry run complete. Add --upload to publish to develop.")

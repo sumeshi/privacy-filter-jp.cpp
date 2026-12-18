@@ -1,5 +1,6 @@
 """Offline tests. No credentials or network calls, including in upload tests."""
 import importlib.util
+import os
 from pathlib import Path
 import subprocess
 import sys
@@ -13,6 +14,23 @@ import publish_candidate as candidate
 
 
 class PublicationTests(unittest.TestCase):
+    def test_upload_defaults_to_http_before_hub_import(self):
+        with tempfile.TemporaryDirectory() as directory:
+            run = Path(directory)
+            for name in candidate.NAMES.values():
+                (run / name).touch()
+            # Like the real SDK, read the setting at import. Stop before any
+            # authentication or file processing, even when the SDK is installed.
+            (run / "huggingface_hub.py").write_text(
+                "import os\nprint(os.getenv('HF_HUB_DISABLE_XET'))\nraise SystemExit(0)\n",
+                encoding="utf-8")
+            cmd = [sys.executable, "-S", candidate.__file__, directory, "--cli", __file__, "--upload"]
+            env = dict(os.environ, PYTHONPATH=directory)
+            env.pop("HF_HUB_DISABLE_XET", None)
+            self.assertEqual(subprocess.check_output(cmd, env=env, text=True).strip(), "1")
+            env["HF_HUB_DISABLE_XET"] = "0"
+            self.assertEqual(subprocess.check_output(cmd, env=env, text=True).strip(), "0")
+
     def test_develop_only_two_weights_and_new_card(self):
         api = Mock()
         digests = {name: str(i) * 64 for i, name in enumerate(candidate.NAMES.values())}

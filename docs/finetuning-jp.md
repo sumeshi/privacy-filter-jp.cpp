@@ -195,6 +195,13 @@ uv run python scripts/publish_candidate.py runs/jp-01 --upload
 
 `--upload` は検証後、[モデルリポジトリの develop](https://huggingface.co/sumeshi/privacy-filter-jp-GGUF/tree/develop) に GGUF 2点と実測値・SHA-256 を含む README だけを1コミットで送信し、リモートのハッシュを確認します。既存の main は変更しません。公開リポジトリでは develop も公開されます。評価用の本文、個別の予測、学習データは送信しません。設定を固定した後の最終評価に限り `--challenge2` を追加すると、集計結果もモデルカードに含めます。
 
+このスクリプトは既定で HTTP（LFS）を使います。Xet を使う場合は `HF_HUB_DISABLE_XET=0` を指定します。
+旧版などで `session.new_upload_commit` が `No such file or directory (os error 2)` で止まった場合は、同じ学習済みファイルで次のように再試行できます。元のコマンドに `--challenge2` があった場合は再度付けてください。最後に `Verified` とコミット ID が表示されれば、両ファイルの SHA-256 が一致しています。
+
+```sh
+env HF_HUB_DISABLE_XET=1 uv run python scripts/publish_candidate.py runs/jp-01 --upload
+```
+
 ## リリース用 GGUF 変換と公開
 
 ```sh
