@@ -72,9 +72,9 @@ target_link_libraries(pf PUBLIC ggml)
 target_compile_options(pf PRIVATE ${PF_WARNING_FLAGS} ${PF_MSVC_UTF8})
 
 if (PF_BUILD_TOOLS)
-    add_executable(pf-cli tools/pf-cli.cpp)
+    add_executable(pf-cli tools/pf-cli.cpp tools/structured.cpp third_party/json11/json11.cpp)
     target_link_libraries(pf-cli PRIVATE pf)
-    target_include_directories(pf-cli PRIVATE src)
+    target_include_directories(pf-cli PRIVATE src third_party/json11)
     target_compile_options(pf-cli PRIVATE ${PF_WARNING_FLAGS} ${PF_MSVC_UTF8})
 
     add_executable(pf-bench bench/pf-bench.cpp)

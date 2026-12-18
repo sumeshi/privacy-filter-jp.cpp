@@ -37,7 +37,8 @@ void         pf_free(pf_ctx * ctx);
 const char * pf_last_error(const pf_ctx * ctx);
 
 // Max tokens per forward pass (default 4096). Longer inputs run as
-// overlapping windows; must be > 2 * 1024 (the stitch halo) to window.
+// overlapping windows. Pass 0 for automatic sizing (4096-16384). A fixed window
+// must be > 2 * 1024 (the stitch halo) to window.
 void pf_set_window(pf_ctx * ctx, int32_t max_forward_tokens);
 
 // text -> entities. Returns 0 on success; *out is malloc'd, free with

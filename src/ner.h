@@ -4,6 +4,7 @@
 // the behavior LocalAI ships today.
 #pragma once
 
+#include <cstddef>
 #include <cstdint>
 #include <string>
 #include <vector>
@@ -60,6 +61,10 @@ struct window {
 };
 std::vector<window> make_windows(int n_tok, int W, int halo);
 
+// A zero limit opts into conservative automatic window selection.
+int auto_window(int n_tok, size_t free_mib);
+int resolve_window(model & m, int n_tok, int limit);
+
 // Windowed forward + per-row stable log_softmax into emit [n_tok * n_cls].
 // Window-local positions are exact: RoPE is relative and the attention band
 // symmetric, so a window starting at position 0 matches the absolute layout.
@@ -68,7 +73,7 @@ bool emit_logprobs(model & m, const int32_t * ids, int n_tok, int W,
 
 // Full token-level pipeline: emit -> viterbi -> spans (>= threshold).
 bool classify_tokens(model & m, const int32_t * ids, int n_tok, int W, float threshold,
-                     std::vector<tok_span> & out, std::string & error);
+                     std::vector<tok_span> & out, std::string & error, const label_table * cached = nullptr);
 
 } // namespace ner
 } // namespace pf

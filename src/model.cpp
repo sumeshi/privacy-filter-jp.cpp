@@ -2,6 +2,7 @@
 
 #include <ggml.h>
 
+#include <algorithm>
 #include <cmath>
 #include <cstring>
 
@@ -242,7 +243,7 @@ bool model::forward(const int32_t * ids, int64_t n, std::vector<float> & logits,
     ggml_tensor * kq_mask    = nullptr;   // [n,n]    -- full / flash paths
     ggml_tensor * band_mask  = nullptr;   // [3B,B,1,nb] -- banded path
     if (use_banded) {
-        band_mask = ggml_new_tensor_4d(ctx, GGML_TYPE_F32, 3 * Bsz, Bsz, 1, nbk);
+        band_mask = ggml_new_tensor_4d(ctx, GGML_TYPE_F16, 3 * Bsz, Bsz, 1, nbk);
         ggml_set_input(band_mask);
     } else {
         kq_mask = ggml_new_tensor_2d(ctx, GGML_TYPE_F32, n, n);
@@ -283,6 +284,9 @@ bool model::forward(const int32_t * ids, int64_t n, std::vector<float> & logits,
     // Vulkan at length. PF_NOFLASH selects the explicit path (reference / debug).
     const bool use_flash = !std::getenv("PF_NOFLASH");
 
+    // The sliding window is identical in every layer.
+    ggml_tensor * flash_mask = use_flash && !use_banded ? ggml_cast(ctx, kq_mask, GGML_TYPE_F16) : nullptr;
+
     // Banded block-local attention (PF_BANDED): q [d,n_head,n], k/v [d,n_head_kv,n]
     // post-rope -> [n_head*d, n]. Each query block attends to blocks {i-1,i,i+1}
     // (3B keys) via a constant-shape per-block band mask; same dot products as the
@@ -314,8 +318,7 @@ bool model::forward(const int32_t * ids, int64_t n, std::vector<float> & logits,
         ggml_tensor * vc = neigh(to_blocks(v, n_head_kv), n_head_kv);   // [d,3B,2,nb]
         // flash over the 3-block neighborhoods: no materialized band scores, so
         // memory is O(n*band). mask is the F16 per-block band; sinks per block.
-        ggml_tensor * m16 = ggml_cast(ctx, band_mask, GGML_TYPE_F16);   // [3B,B,1,nb]
-        ggml_tensor * o = ggml_flash_attn_ext(ctx, qb, kc, vc, m16, scale, 0.0f, 0.0f); // [d,14,B,nb]
+        ggml_tensor * o = ggml_flash_attn_ext(ctx, qb, kc, vc, band_mask, scale, 0.0f, 0.0f); // [d,14,B,nb]
         ggml_flash_attn_ext_set_prec(o, GGML_PREC_F32);
         ggml_flash_attn_ext_add_sinks(o, sinks);
         o = ggml_reshape_3d(ctx, o, n_rot, n_head, n_pad);             // [d,14,n_pad]
@@ -353,8 +356,7 @@ bool model::forward(const int32_t * ids, int64_t n, std::vector<float> & logits,
             ggml_tensor * kp = ggml_permute(ctx, k, 0, 2, 1, 3);                 // [64, n,  2]
             if (use_flash) {
                 ggml_tensor * vp = ggml_cont(ctx, ggml_permute(ctx, v, 0, 2, 1, 3)); // [64, n, 2]
-                ggml_tensor * m16 = ggml_cast(ctx, kq_mask, GGML_TYPE_F16);
-                ggml_tensor * fa = ggml_flash_attn_ext(ctx, qp, kp, vp, m16, kq_scale, 0.0f, 0.0f);
+                ggml_tensor * fa = ggml_flash_attn_ext(ctx, qp, kp, vp, flash_mask, kq_scale, 0.0f, 0.0f);
                 ggml_flash_attn_ext_set_prec(fa, GGML_PREC_F32);
                 ggml_flash_attn_ext_add_sinks(fa, l.sinks);
                 attn = ggml_reshape_2d(ctx, fa, n_head * n_rot, n);             // [896, n]
@@ -454,16 +456,16 @@ bool model::forward(const int32_t * ids, int64_t n, std::vector<float> & logits,
             // per-block band mask [3B,B,1,nb]: query (bi*B+j) sees context key
             // (bi*B-B+p) iff within radius and a real (unpadded) token.
             const int64_t r = h.swa_radius;
-            std::vector<float> bm((size_t) 3 * Bsz * Bsz * nbk);
-            for (int bi = 0; bi < nbk; bi++)
-                for (int j = 0; j < Bsz; j++)
-                    for (int p = 0; p < 3 * Bsz; p++) {
-                        const int64_t qpos = (int64_t) bi * Bsz + j;
-                        const int64_t kpos = (int64_t) bi * Bsz - Bsz + p;
-                        const bool vis = std::llabs(qpos - kpos) <= r && kpos >= 0 && kpos < n;
-                        bm[((size_t) bi * Bsz + j) * (3 * Bsz) + p] = vis ? 0.0f : -INFINITY;
-                    }
-            if (band_mask->buffer) ggml_backend_tensor_set(band_mask, bm.data(), 0, bm.size() * sizeof(float));
+            const int64_t width = 3 * Bsz;
+            std::vector<ggml_fp16_t> bm((size_t) width * n_pad, ggml_fp32_to_fp16(-INFINITY));
+            for (int64_t q = 0; q < n_pad; ++q) {
+                const int64_t base = (q / Bsz - 1) * Bsz;
+                const int64_t lo = std::max({base, q - r, int64_t(0)});
+                const int64_t hi = std::min({base + width, q + r + 1, n});
+                auto row = bm.data() + q * width;
+                if (lo < hi) std::fill(row + (lo - base), row + (hi - base), ggml_fp16_t(0));
+            }
+            if (band_mask->buffer) ggml_backend_tensor_set(band_mask, bm.data(), 0, bm.size() * sizeof(bm[0]));
         } else {
             std::vector<float> mask((size_t) n * n);
             fill_swa_mask(mask.data(), n, h.swa_radius);

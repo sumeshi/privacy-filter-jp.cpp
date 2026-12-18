@@ -18,4 +18,8 @@ pf_add_test(test_parity)
 pf_add_test(test_window_stitch)
 set_tests_properties(test_parity test_window_stitch test_tokenizer
     PROPERTIES ENVIRONMENT "PF_FIXTURES=${CMAKE_SOURCE_DIR}/tests/fixtures/hf")
-set_tests_properties(test_parity test_window_stitch PROPERTIES LABELS "model")
+set_tests_properties(test_loader test_parity test_window_stitch PROPERTIES LABELS "model")
+
+pf_add_test(test_postprocess)
+target_sources(test_postprocess PRIVATE ../tools/structured.cpp)
+target_include_directories(test_postprocess PRIVATE ../tools)

@@ -13,6 +13,7 @@
 #include <ggml.h>  // ggml_time_us
 
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <string>
 #include <vector>
@@ -53,6 +54,8 @@ int main(int argc, char ** argv) {
     const char * device = argc > 2 ? argv[2] : "cpu";
     const int iters = argc > 3 ? std::atoi(argv[3]) : 3;
 
+    if (iters <= 0) return 2;
+
     // Optional exact token-count list (4th arg): the synthesized text per length
     // is truncated to exactly this many tokens, so the lengths match whatever is
     // passed to scripts/bench_torch.py --lengths. Empty -> the approximate
@@ -68,7 +71,13 @@ int main(int argc, char ** argv) {
     // PF_WINDOW: tokens per forward pass (the pf_set_window knob). Longer inputs
     // run as overlapping halo windows; larger W means fewer windows (less halo
     // recompute, faster) but a bigger compute buffer (more RAM/VRAM). Default 4096.
-    const int W = std::getenv("PF_WINDOW") ? std::atoi(std::getenv("PF_WINDOW")) : 4096;
+    const char * window = std::getenv("PF_WINDOW");
+    const bool automatic = window && !std::strcmp(window, "auto");
+    const int W = automatic ? 0 : (window ? std::atoi(window) : 4096);
+    if (!automatic && W <= 0) {
+        std::fprintf(stderr, "PF_WINDOW expects a positive integer or auto\n");
+        return 2;
+    }
 
     const size_t rss0 = rss_kb("VmRSS:");
     const int64_t t_load0 = ggml_time_us();
@@ -93,23 +102,28 @@ int main(int argc, char ** argv) {
         for (size_t i = 0; i < toks.size(); i++) ids[i] = toks[i].id;
         std::vector<pf::ner::tok_span> spans;
         std::string err;
-        pf::ner::classify_tokens(m, ids.data(), (int) ids.size(), W, 0.5f, spans, err);
+        if (!pf::ner::classify_tokens(m, ids.data(), (int) ids.size(), W, 0.5f, spans, err)) {
+            std::fprintf(stderr, "cold start: %s\n", err.c_str());
+            return 1;
+        }
     }
     const int64_t t_first = ggml_time_us();
 
     // weights buffer: device memory (Vulkan VRAM) or the zero-copy CPU wrap.
     const double wbuf_mib = m.weights_buf ? ggml_backend_buffer_get_size(m.weights_buf) / 1048576.0 : 0;
-    std::printf("device %s | load %.2fs (+%.0f MiB) | weights %.0f MiB | window %d | %d iters\n\n",
+    std::printf("device %s | load %.2fs (+%.0f MiB) | weights %.0f MiB | window %s | %d iters\n\n",
                 m.be.device.c_str(), (t_load1 - t_load0) / 1e6,
-                (rss1 - rss0) / 1024.0, wbuf_mib, W, iters);
-    std::printf("| %8s | %11s | %8s | %9s | %9s |\n",
-                "tokens", "forward ms", "tok/s", "cmp MiB", "RSS MiB");
-    std::printf("|---------:|------------:|--------:|---------:|--------:|\n");
+                (rss1 - rss0) / 1024.0, wbuf_mib, window ? window : "4096", iters);
+    std::printf("load through first classification: %.1f ms\n", (t_first - t_load0) / 1e3);
+    std::printf("|   tokens | window | tokenize ms | forward ms |    tok/s | decode ms | cmp MiB | RSS MiB |\n"
+                "|---------:|-------:|------------:|-----------:|---------:|----------:|--------:|--------:|\n");
+    const auto lt = pf::ner::build_label_table(m.file.labels);
 
     for (const int target : lengths) {
         const std::string text = make_text(target);
         int64_t tok_us = 0, fwd_us = 0, dec_us = 0;
         size_t n_tok = 0;
+        int actual = W;
         // iteration -1 is an untimed warm-up: GPU backends compile pipelines
         // lazily per shape class, which would otherwise dominate iteration 0
         for (int it = -1; it < iters; it++) {
@@ -122,14 +136,14 @@ int main(int argc, char ** argv) {
             if (exact && (int) ids.size() > target) ids.resize(target);
             n_tok = ids.size();
 
+            actual = pf::ner::resolve_window(m, (int) n_tok, W);
             std::vector<float> emit;
             std::string err;
-            if (!pf::ner::emit_logprobs(m, ids.data(), (int) ids.size(), W, emit, err)) {
+            if (!pf::ner::emit_logprobs(m, ids.data(), (int) ids.size(), actual, emit, err)) {
                 std::fprintf(stderr, "forward: %s\n", err.c_str());
                 return 1;
             }
             int64_t t2 = ggml_time_us();
-            const auto lt = pf::ner::build_label_table(m.file.labels);
             const auto path = pf::ner::bioes_viterbi(lt, emit, (int) n_tok, m.hp().n_cls);
             const auto spans = pf::ner::assemble_spans(lt, path, emit, m.hp().n_cls);
             int64_t t3 = ggml_time_us();
@@ -144,9 +158,9 @@ int main(int argc, char ** argv) {
         // compute buffer: per-forward activation memory (Vulkan VRAM / CPU RAM),
         // sized to one window -> grows with min(n_tok, W). RSS is host resident.
         const double cmp_mib = ggml_gallocr_get_buffer_size(m.be.galloc, 0) / 1048576.0;
-        std::printf("| %8zu | %11.1f | %8.0f | %9.0f | %8.0f |\n",
-                    n_tok, fwd_ms, n_tok / (fwd_ms / 1e3), cmp_mib, rss_kb("VmRSS:") / 1024.0);
-        (void) tok_us; (void) dec_us;
+        std::printf("| %8zu | %6d | %11.3f | %10.2f | %8.0f | %9.3f | %7.0f | %7.0f |\n",
+                    n_tok, actual, tok_us / 1e3 / iters, fwd_ms, n_tok / (fwd_ms / 1e3),
+                    dec_us / 1e3 / iters, cmp_mib, rss_kb("VmRSS:") / 1024.0);
     }
     std::printf("\npeak RSS %.0f MiB | weights %.0f MiB\n",
                 rss_kb("VmHWM:") / 1024.0, wbuf_mib);

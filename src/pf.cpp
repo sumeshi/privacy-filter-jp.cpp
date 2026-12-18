@@ -1,6 +1,7 @@
 #include "pf.h"
 
 #include "model.h"
+#include "labels.h"
 #include "ner.h"
 #include "tokenizer.h"
 
@@ -64,10 +65,16 @@ static size_t person_separator_len(const char * p, const char * end) {
 
 // Trim ASCII whitespace (o200k folds the leading space into the piece) and
 // U+3000 fullwidth space at the span edges.
-static void trim_span(const char * text, int32_t & bstart, int32_t & bend) {
+void pf::trim_span(const char * text, int32_t & bstart, int32_t & bend, std::string_view label) {
+    // BPE can fuse a field delimiter to the value. A secret can itself start with a colon.
+    label = normalized_label(label);
+    const bool colon = label == "private_email" || label == "private_url" || label == "private_phone" ||
+                       label == "private_date" || label == "account_number";
     for (;;) {
         // '=' guards against key=value delimiters folded into the first token;
         // leading-only so base64 '=' padding at the end of secrets survives.
+        if (colon && bstart < bend && text[bstart] == ':') { bstart++; continue; }
+        if (colon && bend - bstart >= 3 && std::memcmp(text + bstart, "：", 3) == 0) { bstart += 3; continue; }
         if (bstart < bend && ((unsigned char) text[bstart] <= ' ' || text[bstart] == '=')) { bstart++; continue; }
         if (bend - bstart >= 3 && std::memcmp(text + bstart, "\xE3\x80\x80", 3) == 0) { bstart += 3; continue; }
         break;
@@ -77,6 +84,12 @@ static void trim_span(const char * text, int32_t & bstart, int32_t & bend) {
         if (bend - bstart >= 3 && std::memcmp(text + bend - 3, "\xE3\x80\x80", 3) == 0) { bend -= 3; continue; }
         break;
     }
+    // A quoted international number can start with the single BPE piece '"+'.
+    if (label == "private_phone" && bend - bstart >= 3 &&
+        text[bstart] == '"' && text[bstart + 1] == '+') ++bstart;
+    // A date suffix and the following Japanese possessive particle can also fuse.
+    if (label == "private_date" && bend - bstart >= 6 &&
+        std::memcmp(text + bend - 6, "日の", 6) == 0) bend -= 3;
 }
 
 int pf_classify(pf_ctx * ctx, const char * text, size_t len, float threshold,
@@ -95,7 +108,7 @@ int pf_classify(pf_ctx * ctx, const char * text, size_t len, float threshold,
     std::vector<pf::ner::tok_span> spans;
     std::string err;
     if (!pf::ner::classify_tokens(ctx->m, ids.data(), (int) ids.size(),
-                                  ctx->max_forward_tokens, threshold, spans, err)) {
+                                  ctx->max_forward_tokens, threshold, spans, err, &ctx->lt)) {
         ctx->error = err;
         return -1;
     }
@@ -127,13 +140,14 @@ int pf_classify(pf_ctx * ctx, const char * text, size_t len, float threshold,
             parts.push_back({ bstart, bend });
         }
         for (auto & pr : parts) {
-            trim_span(text, pr.first, pr.second);
+            pf::trim_span(text, pr.first, pr.second, ctx->lt.category_name(sp.cat));
             if (pr.first >= pr.second) continue;
             ents.push_back({ pr.first, pr.second, sp.score, ctx->lt.category_name(sp.cat).c_str() });
         }
     }
 
-    *out = (pf_entity *) malloc(std::max<size_t>(ents.size(), 1) * sizeof(pf_entity));
+    if (ents.empty()) return 0;
+    *out = (pf_entity *) malloc(ents.size() * sizeof(pf_entity));
     if (!*out) return -1;
     std::memcpy(*out, ents.data(), ents.size() * sizeof(pf_entity));
     *n_out = ents.size();
@@ -170,7 +184,7 @@ int pf_logits(pf_ctx * ctx, const int32_t * ids, size_t n, float ** logits) {
 
     const int n_cls = ctx->m.hp().n_cls;
     const int halo = ctx->m.hp().n_layer * ctx->m.hp().swa_radius;
-    const int W = ctx->max_forward_tokens;
+    const int W = pf::ner::resolve_window(ctx->m, (int)n, ctx->max_forward_tokens);
     if ((int) n > W && W <= 2 * halo) {
         ctx->error = "input exceeds the forward window and exact windowing needs window > " +
                      std::to_string(2 * halo);

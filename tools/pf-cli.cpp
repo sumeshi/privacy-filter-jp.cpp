@@ -4,11 +4,19 @@
 //   pf-cli info <model.gguf>
 #include "gguf_loader.h"
 #include "pf.h"
+#include "json11.hpp"
+#include "labels.h"
+#include "structured.h"
 #include "model.h"
 #include "ner.h"
 #include "tokenizer.h"
 
 #include <algorithm>
+#include <charconv>
+#include <cmath>
+#include <iostream>
+#include <map>
+#include <memory>
 #include <cstdlib>
 #include <cstdio>
 #include <cstring>
@@ -16,6 +24,9 @@
 #include <vector>
 
 #ifdef _WIN32
+#  ifndef NOMINMAX
+#    define NOMINMAX
+#  endif
 #  include <windows.h>
 #endif
 
@@ -124,83 +135,47 @@ static int tok_batch(const char * gguf, const char * in_path, const char * out_p
     return 0;
 }
 
-static bool label_is(const char * label, const char * want) {
-    return label && std::strcmp(label, want) == 0;
-}
-
-static const char * redaction_for_label(const char * label) {
-    if (label_is(label, "private_person") || label_is(label, "FIRSTNAME") ||
-        label_is(label, "LASTNAME") || label_is(label, "MIDDLENAME") ||
-        label_is(label, "JOBTITLE")) {
-        return "[PERSON]";
-    }
-    if (label_is(label, "private_address") || label_is(label, "STREET") ||
-        label_is(label, "BUILDINGNUMBER") || label_is(label, "CITY") ||
-        label_is(label, "ZIPCODE") || label_is(label, "STATE") ||
-        label_is(label, "COUNTY") || label_is(label, "SECONDARYADDRESS")) {
-        return "[ADDRESS]";
-    }
-    if (label_is(label, "private_email") || label_is(label, "EMAIL")) {
-        return "[EMAIL]";
-    }
-    if (label_is(label, "private_phone") || label_is(label, "PHONE") ||
-        label_is(label, "PHONENUMBER")) {
-        return "[PHONE]";
-    }
-    if (label_is(label, "private_date") || label_is(label, "DATE") ||
-        label_is(label, "DATEOFBIRTH") || label_is(label, "AGE") ||
-        label_is(label, "TIME")) {
-        return "[DATE]";
-    }
-    if (label_is(label, "private_url") || label_is(label, "URL")) {
-        return "[URL]";
-    }
-    if (label_is(label, "secret") || label_is(label, "PASSWORD")) {
-        return "[SECRET]";
-    }
-    if (label_is(label, "account_number") || label_is(label, "ACCOUNTNUMBER") ||
-        label_is(label, "BANKACCOUNT") || label_is(label, "ACCOUNTNAME") ||
-        label_is(label, "USERNAME") || label_is(label, "IBAN") ||
-        label_is(label, "SSN") || label_is(label, "PIN") ||
-        label_is(label, "CVV") || label_is(label, "CREDITCARDNUMBER") ||
-        label_is(label, "BIC") || label_is(label, "VRM") ||
-        label_is(label, "IPADDRESS") || label_is(label, "MAC") ||
-        label_is(label, "AMOUNT") || label_is(label, "HEIGHT")) {
-        return "[ACCOUNT]";
-    }
+static const char * redaction_for_label(std::string_view raw) {
+    const auto label = pf::normalized_label(raw);
+    if (label == "private_person" || label == "JOBTITLE") return "[PERSON]";
+    if (label == "private_address") return "[ADDRESS]";
+    if (label == "private_email") return "[EMAIL]";
+    if (label == "private_phone") return "[PHONE]";
+    if (label == "private_date" || label == "AGE") return "[DATE]";
+    if (label == "private_url") return "[URL]";
+    if (label == "secret") return "[SECRET]";
+    if (label == "account_number" || label == "USERNAME" || label == "SSN" ||
+        label == "PIN" || label == "CVV" || label == "CREDITCARDNUMBER" ||
+        label == "BIC" || label == "VRM" || label == "IPADDRESS" ||
+        label == "MAC" || label == "AMOUNT" || label == "HEIGHT") return "[ACCOUNT]";
     return "[REDACTED]";
 }
 
-static void print_redacted(const std::string & text, pf_entity * ents, size_t n_ents,
-                           bool labels, const std::string & replacement) {
-    if (n_ents == 0 || !ents) {
-        std::fwrite(text.data(), 1, text.size(), stdout);
-        std::fputc('\n', stdout);
-        return;
-    }
+using json11::Json;
+using pf::cli::detection;
 
-    std::vector<pf_entity> sorted(ents, ents + n_ents);
-    std::sort(sorted.begin(), sorted.end(), [](const pf_entity & a, const pf_entity & b) {
-        if (a.start != b.start) return a.start < b.start;
-        return a.end > b.end;
-    });
-
+static std::string redact(const std::string & text, const std::vector<detection> & hits,
+                          bool labels, const std::string & replacement) {
+    std::string out;
     size_t cursor = 0;
-    for (const pf_entity & e : sorted) {
-        if (e.start < 0 || e.end <= e.start || (size_t) e.end > text.size()) continue;
+    for (const auto & e : hits) {
         const size_t start = (size_t) e.start;
         const size_t end = (size_t) e.end;
         if (end <= cursor) continue;
-        if (start > cursor) {
-            std::fwrite(text.data() + cursor, 1, start - cursor, stdout);
-        }
-        std::fputs(labels ? redaction_for_label(e.label) : replacement.c_str(), stdout);
+        if (start > cursor) out.append(text, cursor, start - cursor);
+        if (labels) out += redaction_for_label(e.label);
+        else out += replacement;
         cursor = end;
     }
-    if (cursor < text.size()) {
-        std::fwrite(text.data() + cursor, 1, text.size() - cursor, stdout);
-    }
-    std::fputc('\n', stdout);
+    out.append(text, cursor);
+    return out;
+}
+
+static Json entity_json(const std::string & text, const detection & e) {
+    Json::object o{{"entity_group", e.label}, {"start", e.start}, {"end", e.end},
+                   {"score", e.score}, {"text", text.substr(e.start, e.end - e.start)}};
+    if (e.rule) o["source"] = "rule";
+    return o;
 }
 
 static int usage(int rc = 2) {
@@ -224,7 +199,11 @@ static int usage(int rc = 2) {
         "  echo '...' | pf-cli classify privacy-filter-jp-f16.gguf --threshold 0.5\n"
         "\n"
         "note:\n"
-        "  stdin is read to EOF before inference; output is emitted after spans are known.\n"
+        "  --jsonl      process one {\"text\":\"...\"} per line with one model load\n"
+        "  --structured add email, URL, Japanese phone and key=value rules\n"
+        "  --label-threshold private_email=0.4  override a label threshold (repeatable)\n"
+        "  --window N|auto    forward window in tokens (default 4096)\n"
+        "  --threads N        CPU threads (default auto)\n"
         "\n"
         "developer:\n"
         "  pf-cli --model <model.gguf> --tokens <tokens.i32> [--device cpu]\n");
@@ -237,13 +216,18 @@ struct text_cli_args {
     std::string replacement = "***";
     float threshold = 0.5f;
     bool labels = false;
+    bool jsonl = false;
+    bool structured = false;
+    int window = 4096;
+    int threads = 0;
+    std::map<std::string, float, std::less<>> thresholds;
 };
 
 static bool parse_float(const char * s, float & out) {
     if (!s || !*s) return false;
     char * end = nullptr;
     const float v = std::strtof(s, &end);
-    if (!end || *end != '\0') return false;
+    if (!end || *end != '\0' || !std::isfinite(v) || v < 0 || v > 1) return false;
     out = v;
     return true;
 }
@@ -255,6 +239,31 @@ static bool parse_text_args(int argc, char ** argv, int model_i, text_cli_args &
         const std::string a = argv[i];
         if (a == "--threshold" || a == "-t") {
             if (++i >= argc || !parse_float(argv[i], out.threshold)) return false;
+        } else if (a == "--label-threshold") {
+            if (++i >= argc) return false;
+            const std::string spec = argv[i];
+            const auto eq = spec.find('=');
+            float v;
+            if (eq == std::string::npos || !parse_float(spec.c_str() + eq + 1, v)) return false;
+            const auto label = spec.substr(0, eq);
+            if (label != "private_address" && label != "private_person" && label != "private_email" &&
+                label != "private_date" && label != "private_phone" && label != "private_url" &&
+                label != "account_number" && label != "secret") return false;
+            out.thresholds[label] = v;
+        } else if (a == "--jsonl") {
+            out.jsonl = true;
+        } else if (a == "--structured") {
+            out.structured = true;
+        } else if (a == "--window" || a == "--threads") {
+            if (++i >= argc) return false;
+            int & n = a == "--threads" ? out.threads : out.window;
+            const std::string v = argv[i];
+            if (v == "auto") n = 0;
+            else {
+                const auto end = v.data() + v.size();
+                const auto parsed = std::from_chars(v.data(), end, n);
+                if (out.threads > GGML_MAX_N_THREADS || parsed.ec != std::errc() || parsed.ptr != end || n < 1) return false;
+            }
         } else if (a == "--device" || a == "-d") {
             if (++i >= argc) return false;
             out.device = argv[i];
@@ -286,50 +295,79 @@ static bool read_stdin(std::string & text) {
     return true;
 }
 
+static bool process_text(pf_ctx * ctx, const text_cli_args & a, const std::string & text, bool classify) {
+    if (text.size() > INT32_MAX) {
+        std::fprintf(stderr, "input too large for 32-bit offsets\n");
+        return false;
+    }
+    pf_entity * ents = nullptr;
+    size_t n = 0;
+    float minimum = a.threshold;
+    for (const auto & entry : a.thresholds) minimum = std::min(minimum, entry.second);
+    if (pf_classify(ctx, text.data(), text.size(), minimum, &ents, &n) != 0) {
+        const char * err = pf_last_error(ctx);
+        std::fprintf(stderr, "classify: %s\n", err ? err : "allocation failure");
+        return false;
+    }
+    std::vector<detection> hits;
+    hits.reserve(n);
+    for (size_t i = 0; i < n; ++i) {
+        const auto & e = ents[i];
+        const auto it = a.thresholds.find(pf::normalized_label(e.label));
+        if (e.score >= (it == a.thresholds.end() ? a.threshold : it->second))
+            hits.push_back({e, false});
+    }
+    pf_entities_free(ents, n);
+    if (a.structured) pf::cli::add_structured(text, hits);
+
+    std::string result;
+    if (classify) {
+        Json::array spans;
+        for (const auto & e : hits) spans.push_back(entity_json(text, e));
+        result = Json(std::move(spans)).dump();
+    } else {
+        result = redact(text, hits, a.labels, a.replacement);
+        if (a.jsonl) result = Json(Json::object{{"text", std::move(result)}}).dump();
+    }
+    std::cout << result << '\n' << std::flush;
+    return std::cout.good();
+}
+
 static int run_text_mode(bool classify_mode, int argc, char ** argv, int model_i) {
     text_cli_args a;
     if (!parse_text_args(argc, argv, model_i, a)) return usage();
 
-    std::string text;
-    if (!read_stdin(text)) {
-        std::fprintf(stderr, "failed to read stdin\n");
+    std::unique_ptr<pf_ctx, decltype(&pf_free)> ctx(pf_load(a.model.c_str(), a.device.c_str(), a.threads), pf_free);
+    if (const auto * error = pf_last_error(ctx.get())) {
+        std::fprintf(stderr, "load: %s\n", error);
         return 1;
     }
-
-    pf_ctx * ctx = pf_load(a.model.c_str(), a.device.c_str(), 0);
-    if (pf_last_error(ctx)) {
-        std::fprintf(stderr, "load: %s\n", pf_last_error(ctx));
-        pf_free(ctx);
-        return 1;
+    pf_set_window(ctx.get(), a.window);
+    std::string line;
+    if (!a.jsonl) {
+        if (!read_stdin(line)) {
+            std::fprintf(stderr, "failed to read stdin\n");
+            return 1;
+        }
+        return process_text(ctx.get(), a, line, classify_mode) ? 0 : 1;
     }
 
-    pf_entity * ents = nullptr;
-    size_t n_ents = 0;
-    if (pf_classify(ctx, text.data(), text.size(), a.threshold, &ents, &n_ents) != 0) {
-        std::fprintf(stderr, "classify: %s\n", pf_last_error(ctx));
-        pf_free(ctx);
-        return 1;
+    size_t number = 0;
+    while (std::getline(std::cin, line)) {
+        ++number;
+        std::string error;
+        const auto row = Json::parse(line, error);
+        if (!error.empty() || !row["text"].is_string()) {
+            // Parser diagnostics may include raw input. Never echo PII on error.
+            std::fprintf(stderr, "line %zu: expected a JSON object with a text string\n", number);
+            return 1;
+        }
+        if (!process_text(ctx.get(), a, row["text"].string_value(), classify_mode)) {
+            std::fprintf(stderr, "line %zu: processing failed\n", number);
+            return 1;
+        }
     }
-
-    if (!classify_mode) {
-        print_redacted(text, ents, n_ents, a.labels, a.replacement);
-        pf_entities_free(ents, n_ents);
-        pf_free(ctx);
-        return 0;
-    }
-
-    std::printf("[");
-    for (size_t i = 0; i < n_ents; i++) {
-        std::printf("%s\n  {\"entity_group\": \"%s\", \"start\": %d, \"end\": %d, "
-                    "\"score\": %.4f, \"text\": \"%.*s\"}",
-                    i ? "," : "", ents[i].label, ents[i].start, ents[i].end,
-                    ents[i].score, ents[i].end - ents[i].start, text.data() + ents[i].start);
-    }
-    std::printf("\n]\n");
-
-    pf_entities_free(ents, n_ents);
-    pf_free(ctx);
-    return 0;
+    return std::cin.eof() && !std::cin.bad() ? 0 : 1;
 }
 
 int main(int argc, char ** argv) {
@@ -351,56 +389,9 @@ int main(int argc, char ** argv) {
     if (std::strcmp(argv[1], "classify") == 0 || std::strcmp(argv[1], "--classify") == 0) {
         return run_text_mode(true, argc, argv, 2);
     }
-    if (argc == 3 && std::strcmp(argv[1], "--info") == 0) {
-        return info(argv[2]);
-    }
     if (argc == 5 && std::strcmp(argv[1], "--tok-batch") == 0) {
         return tok_batch(argv[2], argv[3], argv[4]);
     }
-    // Legacy flag-style entry points, kept for older scripts.
-    //   pf-cli --classify <model> <threshold> [device] < text.txt
-    //   pf-cli --redact   <model> <threshold> [device] < text.txt
-    const char * cmd = argc > 1 ? argv[1] : "";
-    const bool classify_mode = std::strcmp(cmd, "--classify") == 0;
-    const bool redact_mode = std::strcmp(cmd, "--redact") == 0;
-    if ((argc == 4 || argc == 5) && (classify_mode || redact_mode)) {
-        std::string text;
-        char buf[65536];
-        size_t r;
-        while ((r = std::fread(buf, 1, sizeof(buf), stdin)) > 0) text.append(buf, r);
-        if (!text.empty() && text.back() == '\n') text.pop_back();
-
-        pf_ctx * ctx = pf_load(argv[2], argc == 5 ? argv[4] : nullptr, 0);
-        if (pf_last_error(ctx)) {
-            std::fprintf(stderr, "load: %s\n", pf_last_error(ctx));
-            return 1;
-        }
-        pf_entity * ents = nullptr;
-        size_t n_ents = 0;
-        const float thr = argc >= 4 ? (float) std::atof(argv[3]) : 0.0f;
-        if (pf_classify(ctx, text.data(), text.size(), thr, &ents, &n_ents) != 0) {
-            std::fprintf(stderr, "classify: %s\n", pf_last_error(ctx));
-            return 1;
-        }
-        if (redact_mode) {
-            print_redacted(text, ents, n_ents, false, "***");
-            pf_entities_free(ents, n_ents);
-            pf_free(ctx);
-            return 0;
-        }
-        std::printf("[");
-        for (size_t i = 0; i < n_ents; i++) {
-            std::printf("%s\n {\"entity_group\": \"%s\", \"start\": %d, \"end\": %d, "
-                        "\"score\": %.4f, \"text\": \"%.*s\"}",
-                        i ? "," : "", ents[i].label, ents[i].start, ents[i].end,
-                        ents[i].score, ents[i].end - ents[i].start, text.data() + ents[i].start);
-        }
-        std::printf("\n]\n");
-        pf_entities_free(ents, n_ents);
-        pf_free(ctx);
-        return 0;
-    }
-
     std::string model_path, tokens_path, taps_dir, logits_path, offsets_path, text_path;
     std::string device = "cpu";
     int threads = 0, window = 4096;

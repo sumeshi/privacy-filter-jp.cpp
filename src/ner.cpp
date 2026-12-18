@@ -2,7 +2,9 @@
 
 #include "model.h"
 
+#include <algorithm>
 #include <cmath>
+#include <cstdlib>
 #include <limits>
 #include <map>
 
@@ -193,8 +195,29 @@ std::vector<window> make_windows(int n_tok, int W, int halo) {
     return out;
 }
 
+int auto_window(int n_tok, size_t free_mib) {
+    // Band masks and a chunked MoE keep the activation footprint bounded.
+    // Use generous headroom above the measured 166 MiB at W=4096.
+    if (n_tok > 8192 && free_mib >= 2048) return 16384;
+    if (n_tok > 4096 && free_mib >= 1024) return 8192;
+    return 4096;
+}
+
+int resolve_window(model & m, int n_tok, int limit) {
+    if (limit != 0) return limit;
+    const char * banded = std::getenv("PF_BANDED");
+    if (n_tok <= 4096 || (banded && !std::atoi(banded))) return 4096;
+    size_t avail = 0, total = 0;
+    ggml_backend_dev_memory(ggml_backend_get_device(m.be.be), &avail, &total);
+    // On Unix the ggml CPU backend reports total RAM as free. Limit CPU
+    // growth to one step even on hosts advertising huge amounts of RAM.
+    const size_t mib = avail >> 20;
+    return auto_window(n_tok, m.be.is_cpu() ? std::min<size_t>(mib, 1024) : mib);
+}
+
 bool emit_logprobs(model & m, const int32_t * ids, int n_tok, int W,
                    std::vector<float> & emit, std::string & error) {
+    W = resolve_window(m, n_tok, W);
     const int n_cls = m.hp().n_cls;
     const int halo = m.hp().n_layer * m.hp().swa_radius;
     if (n_tok > W && W <= 2 * halo) {
@@ -228,14 +251,16 @@ bool emit_logprobs(model & m, const int32_t * ids, int n_tok, int W,
 }
 
 bool classify_tokens(model & m, const int32_t * ids, int n_tok, int W, float threshold,
-                     std::vector<tok_span> & out, std::string & error) {
+                     std::vector<tok_span> & out, std::string & error, const label_table * cached) {
     out.clear();
     if (n_tok == 0) return true;
     std::vector<float> emit;
     if (!emit_logprobs(m, ids, n_tok, W, emit, error)) {
         return false;
     }
-    const label_table lt = build_label_table(m.file.labels);
+    label_table local;
+    if (!cached) local = build_label_table(m.file.labels);
+    const label_table & lt = cached ? *cached : local;
     const std::vector<int> path = bioes_viterbi(lt, emit, n_tok, m.hp().n_cls);
     for (const tok_span & sp : assemble_spans(lt, path, emit, m.hp().n_cls)) {
         if (sp.score >= threshold) out.push_back(sp);
