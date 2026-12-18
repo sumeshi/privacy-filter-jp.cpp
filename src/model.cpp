@@ -63,12 +63,12 @@ void yarn_freq_factors(const hparams & hp, std::vector<float> & ff, float & attn
 bool model::load(const std::string & gguf_path, const std::string & device, int n_threads) {
     release();
 
-    if (!file.open(gguf_path, /*with_data =*/ true)) {
-        error = file.error;
-        return false;
-    }
     if (!be.init(device, n_threads)) {
         error = be.error;
+        return false;
+    }
+    if (!file.open(gguf_path, /*with_data =*/ true, be.is_cpu() && !std::getenv("PF_NO_MMAP"))) {
+        error = file.error;
         return false;
     }
     if (!map_tensors() || !realize_weights()) {
@@ -124,11 +124,9 @@ bool model::map_tensors() {
 
 bool model::realize_weights() {
     if (be.is_cpu()) {
-        // Zero-copy: the GGUF loaded with no_alloc=false, so all tensor data
-        // lives in one contiguous ctx buffer. Wrap it as a CPU backend buffer
-        // so graphs can reference loader tensors directly as leaves.
-        void * base  = ggml_get_mem_buffer(file.ctx);
-        size_t size  = ggml_get_mem_size(file.ctx);
+        // Wrap the file mapping or the fallback allocation without copying.
+        void * base = file.mapping ? file.mapping : ggml_get_mem_buffer(file.ctx);
+        size_t size = file.mapping ? file.mapped_size : ggml_get_mem_size(file.ctx);
         weights_buf = ggml_backend_cpu_buffer_from_ptr(base, size);
         if (!weights_buf) {
             error = "cpu weight buffer wrap failed";

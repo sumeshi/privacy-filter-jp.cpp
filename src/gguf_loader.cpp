@@ -1,5 +1,12 @@
 #include "gguf_loader.h"
 
+#if defined(__unix__) || defined(__APPLE__)
+#include <fcntl.h>
+#include <sys/mman.h>
+#include <sys/stat.h>
+#include <unistd.h>
+#endif
+
 namespace pf {
 
 static const char * ARCH = "openai-privacy-filter";
@@ -57,14 +64,53 @@ std::string akey(const char * suffix) {
 
 } // namespace
 
-bool model_file::open(const std::string & path, bool with_data) {
+bool model_file::open(const std::string & path, bool with_data, bool try_mmap) {
     close();
 
-    gguf_init_params params = { /*no_alloc =*/ !with_data, /*ctx =*/ &ctx };
-    guf = gguf_init_from_file(path.c_str(), params);
+    // Parse the very same file we map. CPU inference can share clean pages
+    // across processes and only faults in the experts it actually uses.
+#if defined(__unix__) || defined(__APPLE__)
+    if (with_data && try_mmap) {
+        const int fd = ::open(path.c_str(), O_RDONLY);
+        if (fd >= 0) {
+            struct stat st{};
+            if (fstat(fd, &st) == 0 && S_ISREG(st.st_mode) && st.st_size > 0 &&
+                static_cast<uint64_t>(st.st_size) <= SIZE_MAX) {
+                void * ptr = mmap(nullptr, st.st_size, PROT_READ, MAP_PRIVATE, fd, 0);
+                if (ptr != MAP_FAILED) {
+                    mapping = ptr;
+                    mapped_size = st.st_size;
+                }
+            }
+            ::close(fd);
+        }
+    }
+#else
+    (void) try_mmap;
+#endif
+    gguf_init_params params = { /*no_alloc =*/ !with_data || mapping, /*ctx =*/ &ctx };
+    guf = mapping ? gguf_init_from_buffer(mapping, mapped_size, params)
+                  : gguf_init_from_file(path.c_str(), params);
     if (!guf) {
+        close();
         error = "failed to read GGUF: " + path;
         return false;
+    }
+    if (mapping) {
+        // no_alloc parses the tensor directory without reading the payload.
+        // Check every extent before exposing pointers to the CPU backend.
+        const size_t base = gguf_get_data_offset(guf);
+        for (int64_t i = 0; i < gguf_get_n_tensors(guf); ++i) {
+            const size_t offset = gguf_get_tensor_offset(guf, i);
+            ggml_tensor * t = tensor(gguf_get_tensor_name(guf, i));
+            if (!t || base > mapped_size || offset > mapped_size - base ||
+                ggml_nbytes(t) > mapped_size - base - offset) {
+                close();
+                error = "missing or truncated GGUF tensor data: " + path;
+                return false;
+            }
+            t->data = static_cast<char *>(mapping) + base + offset;
+        }
     }
 
     kv r{guf, error};
@@ -101,7 +147,9 @@ bool model_file::open(const std::string & path, bool with_data) {
     }
 
     if (!error.empty()) {
+        std::string reason = error;
         close();
+        error = reason;
         return false;
     }
     return true;
@@ -110,6 +158,9 @@ bool model_file::open(const std::string & path, bool with_data) {
 void model_file::close() {
     if (ctx) { ggml_free(ctx);  ctx = nullptr; }
     if (guf) { gguf_free(guf);  guf = nullptr; }
+#if defined(__unix__) || defined(__APPLE__)
+    if (mapping) { munmap(mapping, mapped_size); mapping = nullptr; mapped_size = 0; }
+#endif
     hp = hparams{};
     labels.clear();
     error.clear();

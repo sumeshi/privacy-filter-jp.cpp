@@ -3,6 +3,7 @@ import json
 import os
 from pathlib import Path
 import subprocess
+import tempfile
 import unittest
 
 CLI = os.getenv("PF_TEST_CLI", str(Path(__file__).resolve().parents[1] / "build/release/pf-cli"))
@@ -11,6 +12,24 @@ GGUF = os.getenv("PF_TEST_GGUF")
 
 @unittest.skipUnless(GGUF, "set PF_TEST_GGUF to run the CLI integration tests")
 class CliTests(unittest.TestCase):
+    def test_mapped_and_buffered_loads(self):
+        cmd = [CLI, "classify", GGUF, "--jsonl", "--threshold", "0"]
+        text = '{"text":"電話：080-0000-0419"}\n{"text":"テスト 様"}\n'
+        env = os.environ.copy()
+        env.pop("PF_NO_MMAP", None)
+        mapped = subprocess.check_output(cmd, env=env, input=text, encoding="utf-8")
+        buffered = subprocess.check_output(cmd, env=dict(env, PF_NO_MMAP="1"), input=text, encoding="utf-8")
+        self.assertEqual(mapped, buffered)
+        with tempfile.TemporaryDirectory() as tmp:
+            bad = Path(tmp) / "truncated.gguf"
+            # Sparse payload, valid directory, missing the end of the last tensor.
+            with open(GGUF, "rb") as src, bad.open("wb") as dst:
+                dst.write(src.read(16 << 20))
+                dst.truncate(Path(GGUF).stat().st_size - 1024)
+            result = subprocess.run([CLI, "classify", str(bad)], input=b"x", capture_output=True, env=env)
+            self.assertEqual(result.returncode, 1)
+            self.assertIn(b"load:", result.stderr)
+
     def cli(self, command, *opts, data, check=True):
         return subprocess.run([CLI, command, GGUF, *opts], input=data, capture_output=True,
                               encoding="utf-8", check=check)

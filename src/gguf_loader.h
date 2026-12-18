@@ -37,6 +37,8 @@ struct hparams {
 struct model_file {
     gguf_context * guf = nullptr;
     ggml_context * ctx = nullptr;  // tensor metadata; tensor data iff opened with_data
+    void * mapping = nullptr;
+    size_t mapped_size = 0;
     hparams                  hp{};
     std::vector<std::string> labels;
     std::string              error;
@@ -47,7 +49,7 @@ struct model_file {
     ~model_file() { close(); }
 
     // with_data=false reads metadata only (cheap); true maps tensor data too.
-    bool open(const std::string & path, bool with_data);
+    bool open(const std::string & path, bool with_data, bool try_mmap = false);
     void close();
 
     ggml_tensor * tensor(const char * name) const;   // nullptr if absent
