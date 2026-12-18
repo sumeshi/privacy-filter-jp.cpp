@@ -1,13 +1,13 @@
 #!/usr/bin/env python3
 """Run a HF token-classification checkpoint over a JSONL's "text" field and
-emit predicted spans in this project's span format (see docs/datasets-jp.md).
+emit predicted spans in this project's span format (see docs/finetuning-jp.md).
 
 Two cases are handled:
-  - the checkpoint's own labels already ARE our 4 target labels
+  - the checkpoint's own labels already ARE our 8 target labels
     (account_number / private_address / private_date / private_email / private_person / private_phone / private_url / secret);
   - the checkpoint uses the base model's fine-grained BIOES categories
     (FIRSTNAME, LASTNAME, STREET, CITY, ZIPCODE, DATE, ...), which get
-    remapped and merged into our 4 target labels via CATEGORY_MAP. 
+    remapped and merged into our 8 target labels via CATEGORY_MAP.
 Output is fed straight into scripts/eval_spans.py.
 """
 import argparse
@@ -15,58 +15,9 @@ import json
 import re
 import sys
 
-import torch
-from transformers import AutoModelForTokenClassification, AutoTokenizer
+from labels import CATEGORY_MAP, OUR_LABELS
 
-CATEGORY_MAP = {
-    # Normalized openai/privacy-filter labels pass through via OUR_LABELS.
-    # The aliases below are for multilingual/fine-grained checkpoints.
-    "FIRSTNAME": "private_person",
-    "MIDDLENAME": "private_person",
-    "LASTNAME": "private_person",
-    "PREFIX": "private_person",
-    "STREET": "private_address",
-    "CITY": "private_address",
-    "STATE": "private_address",
-    "COUNTY": "private_address",
-    "ZIPCODE": "private_address",
-    "BUILDINGNUMBER": "private_address",
-    "SECONDARYADDRESS": "private_address",
-    "DATE": "private_date",
-    "DATEOFBIRTH": "private_date",
-    "TIME": "private_date",
-    "EMAIL": "private_email",
-    "EMAILADDRESS": "private_email",
-    "E_MAIL": "private_email",
-    "PHONE": "private_phone",
-    "PHONENUMBER": "private_phone",
-    "PHONE_NUMBER": "private_phone",
-    "TELEPHONENUMBER": "private_phone",
-    "URL": "private_url",
-    "URI": "private_url",
-    "ACCOUNT": "account_number",
-    "ACCOUNTNUMBER": "account_number",
-    "ACCOUNT_NUMBER": "account_number",
-    "BANKACCOUNT": "account_number",
-    "BANK_ACCOUNT": "account_number",
-    "IBAN": "account_number",
-    "SECRET": "secret",
-    "APIKEY": "secret",
-    "API_KEY": "secret",
-    "TOKEN": "secret",
-    "PASSWORD": "secret",
-    "BEARER": "secret",
-}
-OUR_LABELS = {
-    "account_number",
-    "private_address",
-    "private_date",
-    "private_email",
-    "private_person",
-    "private_phone",
-    "private_url",
-    "secret",
-}
+COLON_LABELS = {"private_phone", "private_email", "private_url", "private_date", "account_number"}
 MERGE_GAP = 4  # chars: merge same-target spans, but only across whitespace-only gaps
 # Separators that must terminate a person span: enumeration commas, furigana
 # parentheses, slashes. Spaces are NOT separators (names contain internal
@@ -138,9 +89,14 @@ def postprocess(spans: list[list], text: str) -> list[list]:
         for ps, pe in parts:
             # leading '=' guards against key=value delimiters folded into the
             # first token; trailing '=' is kept (base64 padding in secrets)
-            while ps < pe and (text[ps].isspace() or text[ps] == "="):
+            while ps < pe and (text[ps].isspace() or text[ps] == "=" or
+                               (label in COLON_LABELS and text[ps] in ":：")):
                 ps += 1
             while pe > ps and text[pe - 1].isspace():
+                pe -= 1
+            if label == "private_phone" and pe - ps >= 3 and text.startswith('"+', ps, pe):
+                ps += 1
+            if label == "private_date" and text.endswith("日の", ps, pe):
                 pe -= 1
             if ps < pe:
                 out.append([ps, pe, label])
@@ -148,6 +104,9 @@ def postprocess(spans: list[list], text: str) -> list[list]:
 
 
 def main() -> None:
+    import torch
+    from transformers import AutoModelForTokenClassification, AutoTokenizer
+
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--model", required=True, help="HF model dir or hub id")
     ap.add_argument("--input", required=True, help="JSONL with a 'text' field (gold spans, if any, are ignored)")

@@ -1,0 +1,68 @@
+"""Model-free tests for evaluation, training splits and HF post-processing."""
+import json
+from pathlib import Path
+import sys
+import tempfile
+import unittest
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
+from eval_gguf import convert, suggest
+from eval_spans import mask_metrics
+from run_pf_hf import postprocess
+from training_data import load_training_rows, split_rows, template
+
+
+def row(text, *ranges):
+    return dict(text=text, spans=[dict(start=a, end=b, label="private_email") for a, b in ranges])
+
+
+class WorkflowTests(unittest.TestCase):
+    def test_boundary(self):
+        for sep in [":", "：", " =：　"]:
+            text = sep + "abc@x.test"
+            self.assertEqual(postprocess([[0, len(text), "private_email"]], text),
+                             [[len(sep), len(text), "private_email"]])
+        self.assertEqual(postprocess([[0, 5, "secret"]], ":ab=="), [[0, 5, "secret"]])
+
+        self.assertEqual(postprocess([[0, 5, "private_date"]], "2月3日の"), [[0, 4, "private_date"]])
+        self.assertEqual(postprocess([[0, 4, "private_phone"]], '"+81'), [[1, 4, "private_phone"]])
+
+    def test_byte_offsets(self):
+        e = dict(start=7, end=8, entity_group="EMAIL", text="x", score=0.9)
+        self.assertEqual(convert("日🐱x", [e])["spans"],
+                         [dict(start=2, end=3, label="private_email", score=0.9)])
+        with self.assertRaises(ValueError):
+            convert("日🐱x", [dict(e, start=4)])
+
+    def test_mask_union_and_negative(self):
+        gold = [row("太郎様です", (0, 2), (3, 5)), row("OK")]
+        pred = [row("太郎様です", (0, 1), (1, 3), (2, 4)), row("OK", (0, 1))]
+        pred[0]["spans"][0]["label"] = "secret"
+        self.assertEqual(mask_metrics(gold, pred),
+                         dict(pii=4, covered=3, other=3, extra=2, spans=2,
+                              complete=1, positive_docs=1, safe_docs=0))
+
+    def test_threshold_suggestions(self):
+        gold = [row("abc", (0, 1))]
+        pred = [row("abc", (0, 1), (1, 2))]
+        for s, v in zip(pred[0]["spans"], [.43, .23]):
+            s["score"] = v
+        self.assertEqual(suggest(gold, pred, .5), {"private_email": .4})
+
+    def test_templates_never_cross_splits(self):
+        rows = [row(p + name, (2, 3)) for p in ["名:", "名：", "姓:", "姓："] for name in "甲乙"]
+        train, val = split_rows(rows, .25, 9)
+        self.assertEqual(len(val), 2)
+        self.assertFalse(set(map(template, train)) & set(map(template, val)))
+        self.assertEqual((train, val), split_rows(rows, .25, 9))
+        self.assertEqual(split_rows(rows, 0, 9)[1], [])
+
+    def test_deduplicate_before_split(self):
+        with tempfile.TemporaryDirectory() as d:
+            path = Path(d) / "data.jsonl"
+            rows = [row(" 太郎", (1, 3)), row("太郎", (0, 2))]
+            path.write_text("\n".join(map(json.dumps, rows)), encoding="utf-8")
+            self.assertEqual(load_training_rows([path, path], 0), rows[:1])
+            path.write_text("\n".join(map(json.dumps, rows + [row("太郎")])), encoding="utf-8")
+            with self.assertRaises(ValueError):
+                load_training_rows([path], 0)

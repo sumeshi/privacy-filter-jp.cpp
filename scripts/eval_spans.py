@@ -92,17 +92,59 @@ def report(counts: dict[str, dict[str, int]]) -> None:
     print(f"macro F1 (unweighted mean over labels): {macro_f1:.3f}")
 
 
+def mask_metrics(gold_rows: list[dict], pred_rows: list[dict]) -> dict[str, int]:
+    """Coverage of the union of masks, independent of category or segmentation."""
+    totals = dict(pii=0, covered=0, other=0, extra=0, spans=0, complete=0, positive_docs=0, safe_docs=0)
+    for gold, pred in zip(gold_rows, pred_rows, strict=True):
+        if gold["text"] != pred["text"]:
+            raise ValueError("text mismatch")
+        n = len(gold["text"])
+        masks = []
+        for row in (gold, pred):
+            mask = bytearray(n)
+            for s in row["spans"]:
+                a, b = s["start"], s["end"]
+                if not 0 <= a < b <= n:
+                    raise ValueError("span outside text")
+                mask[a:b] = b"\x01" * (b - a)
+            masks.append(mask)
+        truth, detected = masks
+        pii = sum(truth)
+        covered = sum(a & b for a, b in zip(truth, detected))
+        totals["pii"] += pii
+        totals["covered"] += covered
+        totals["other"] += n - pii
+        totals["extra"] += sum(detected) - covered
+        totals["spans"] += len(gold["spans"])
+        totals["complete"] += sum(all(detected[s["start"]:s["end"]]) for s in gold["spans"])
+        if pii:
+            totals["positive_docs"] += 1
+            totals["safe_docs"] += covered == pii
+    return totals
+
+
+def report_mask(m):
+    for name, a, b in [("PII character recall", "covered", "pii"),
+                       ("fully masked spans", "complete", "spans"),
+                       ("fully masked positive documents", "safe_docs", "positive_docs"),
+                       ("non-PII character overmask rate", "extra", "other")]:
+        ratio = f"{m[a] / m[b]:.3f}" if m[b] else "n/a"
+        print(f"{name}: {ratio} ({m[a]}/{m[b]})")
+
+
 def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--gold", required=True)
     ap.add_argument("--pred", required=True)
     args = ap.parse_args()
 
-    counts = score(load(args.gold), load(args.pred))
+    gold, pred = load(args.gold), load(args.pred)
+    counts = score(gold, pred)
     if not counts:
         print("no spans in either file")
-        return
-    report(counts)
+    else:
+        report(counts)
+    report_mask(mask_metrics(gold, pred))
 
 
 if __name__ == "__main__":
