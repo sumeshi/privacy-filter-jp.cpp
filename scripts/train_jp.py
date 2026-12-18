@@ -31,14 +31,14 @@ def prepare(out, args):
         paths.extend([address, stockmark])
         docs_args = ["--address-file", address]
     for kind, count, seed in [("phone_id", 4000, 11), ("person", 4000, 12), ("negative", 2000, 13),
-                              ("docs", 3000, 14), ("log_pii", 1500, 15)]:
+                              ("docs", 3000, 14), ("log_pii", 1500, 15), ("records", 2500, 16)]:
         path = out / f"synthetic_{kind}_jp.jsonl"
         run(DATA / f"scripts/gen_synthetic_{kind}_jp.py", "-n", count, "--seed", seed, "--out", path,
             *(docs_args if kind == "docs" else []))
         paths.append(path)
 
     run(DATA / "scripts/validate_jsonl.py", *paths, "--against", BENCH / "eval2.jsonl",
-        BENCH / "challenge2.jsonl")
+        BENCH / "formats.jsonl", BENCH / "challenge2.jsonl")
     return paths
 
 

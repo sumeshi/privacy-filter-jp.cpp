@@ -1,0 +1,64 @@
+{"text": "窓口の変更　フリーダイヤル0120-000-419（平日限定）", "spans": [{"start": 13, "end": 25, "label": "private_phone"}]}
+{"text": "音声案内は0570-000-263をご利用ください。", "spans": [{"start": 5, "end": 17, "label": "private_phone"}]}
+{"text": "直通０３－５０００－０１３６　転送不要", "spans": [{"start": 2, "end": 14, "label": "private_phone"}]}
+{"text": "０９０－００００－０９４２にかけ直してください。", "spans": [{"start": 0, "end": 13, "label": "private_phone"}]}
+{"text": "第2窓口 FAX 06(0000)8172 / TEL 06(0000)8171", "spans": [{"start": 9, "end": 21, "label": "private_phone"}, {"start": 28, "end": 40, "label": "private_phone"}]}
+{"text": "施設受付　電話：０４５（０００）８１６４", "spans": [{"start": 8, "end": 20, "label": "private_phone"}]}
+{"text": "連絡用の予備番号は0800-000-2719。", "spans": [{"start": 9, "end": 22, "label": "private_phone"}]}
+{"text": "受付デスク（日本） +81 3 0000 0717", "spans": [{"start": 10, "end": 25, "label": "private_phone"}]}
+{"text": "携帯連絡先：+81-80-0000-3512（国内出張中）", "spans": [{"start": 6, "end": 22, "label": "private_phone"}]}
+{"text": "🇯🇵 TEL +81 (0)90 0000 8924", "spans": [{"start": 7, "end": 26, "label": "private_phone"}]}
+{"text": "取次票｜電話番号＝08000004819｜内線なし", "spans": [{"start": 9, "end": 20, "label": "private_phone"}]}
+{"text": "変更届 \"tel\": \"07000000648\", \"notify\": 1", "spans": [{"start": 12, "end": 23, "label": "private_phone"}]}
+{"text": "管理窓口へは03 0000 8230またはroom8@example.invalidへ。", "spans": [{"start": 6, "end": 18, "label": "private_phone"}, {"start": 21, "end": 42, "label": "private_email"}]}
+{"text": "📞050−0000−9073／予約フォームhttps://res.example.test/b/px4", "spans": [{"start": 1, "end": 14, "label": "private_phone"}, {"start": 21, "end": 51, "label": "private_url"}]}
+{"text": "FAX：０６０００００８１２　送付済み", "spans": [{"start": 4, "end": 14, "label": "private_phone"}]}
+{"text": "控えは0422(00)6149へ。午前指定です。", "spans": [{"start": 3, "end": 15, "label": "private_phone"}]}
+{"text": "先方から受領した設定です。\nX-API-Key: demo-77_lime+5=", "spans": [{"start": 25, "end": 40, "label": "secret"}]}
+{"text": "検証用メモ\nrefresh_token=demo.ref-732_A2&mode=dev", "spans": [{"start": 20, "end": 35, "label": "secret"}]}
+{"text": "{\"service\":\"mock\",\"clientSecret\":\"demo lake 34\",\"active\":true}", "spans": [{"start": 34, "end": 46, "label": "secret"}]}
+{"text": "送信ログ {\"apiKey\":\"demo/kiwi-81==\",\"limit\":8}", "spans": [{"start": 16, "end": 30, "label": "secret"}]}
+{"text": "設定を破棄してください。\nCLIENT_SECRET = demo+12_XX/77=", "spans": [{"start": 29, "end": 43, "label": "secret"}]}
+{"text": "引き継ぎ　仮パスワード：「星のテスト 42!」\n当日変更をお願いします。", "spans": [{"start": 13, "end": 22, "label": "secret"}]}
+{"text": "検証システム　シークレットキー：demo_5.A+B04。期限切れです。", "spans": [{"start": 16, "end": 28, "label": "secret"}]}
+{"text": "サンプルヘッダ\nAuthorization: Basic ZGVtbzpkZW1v\nAccept: */*", "spans": [{"start": 23, "end": 41, "label": "secret"}]}
+{"text": "登録票\nパスワード：テスト用９２！\n再設定不要", "spans": [{"start": 10, "end": 17, "label": "secret"}]}
+{"text": "一時設定　\"refreshToken\": \"demo-r+8214=\"", "spans": [{"start": 22, "end": 34, "label": "secret"}]}
+{"text": "棚卸ログ\nrequest_id=DEMO-REQ-1024 retry=0", "spans": [{"start": 16, "end": 29, "label": "account_number"}]}
+{"text": "「退会受付」会員番号：ZK-8420-51（照合済）", "spans": [{"start": 11, "end": 21, "label": "account_number"}]}
+{"text": "返金のお問い合わせ｜受付番号=RK0198207｜状態=保留", "spans": [{"start": 15, "end": 24, "label": "account_number"}]}
+{"text": "照会履歴より 顧客ID: PG54_001／区分=法人", "spans": [{"start": 13, "end": 21, "label": "account_number"}]}
+{"text": "確認票　契約番号：A9-004681、申請ID：RQ229961", "spans": [{"start": 9, "end": 18, "label": "account_number"}, {"start": 24, "end": 32, "label": "account_number"}]}
+{"text": "顧客番号：００４１８５７２ へ請求を統合", "spans": [{"start": 5, "end": 13, "label": "account_number"}]}
+{"text": "当選者の照会は注文番号:X0-717230まで。", "spans": [{"start": 12, "end": 21, "label": "account_number"}]}
+{"text": "本人確認済み\n会員ID=K-049877; email=mono+alt@example.test", "spans": [{"start": 12, "end": 20, "label": "account_number"}, {"start": 28, "end": 49, "label": "private_email"}]}
+{"text": "注文を受け付けました。\n受付ID：WEB.00832\n登録日：2025年2月8日", "spans": [{"start": 17, "end": 26, "label": "account_number"}, {"start": 31, "end": 40, "label": "private_date"}]}
+{"text": "契約者　有坂　澪様\n申込番号：P-70039\n連絡手段：書面", "spans": [{"start": 4, "end": 8, "label": "private_person"}, {"start": 15, "end": 22, "label": "account_number"}]}
+{"text": "運営会議\n出席者：冬木、賀川、長内（進行）\n次回はオンライン。", "spans": [{"start": 9, "end": 11, "label": "private_person"}, {"start": 12, "end": 14, "label": "private_person"}, {"start": 15, "end": 17, "label": "private_person"}]}
+{"text": "サロンの日程調整\n参加者: 六波羅, 葛城, 根来, 西園\n初回無料", "spans": [{"start": 14, "end": 17, "label": "private_person"}, {"start": 19, "end": 21, "label": "private_person"}, {"start": 23, "end": 25, "label": "private_person"}, {"start": 27, "end": 29, "label": "private_person"}]}
+{"text": "同席者：八木橋、桐野、赤羽\n桐野氏の案に賛成。", "spans": [{"start": 4, "end": 7, "label": "private_person"}, {"start": 8, "end": 10, "label": "private_person"}, {"start": 11, "end": 13, "label": "private_person"}, {"start": 14, "end": 16, "label": "private_person"}]}
+{"text": "監査連絡帳\n出席：真壁，堀越，岩泉（書記）", "spans": [{"start": 9, "end": 11, "label": "private_person"}, {"start": 12, "end": 14, "label": "private_person"}, {"start": 15, "end": 17, "label": "private_person"}]}
+{"text": "青柳さん宛。伝言の末尾に「青柳様ご確認用」と記載。", "spans": [{"start": 0, "end": 2, "label": "private_person"}, {"start": 13, "end": 15, "label": "private_person"}]}
+{"text": "訪問者は清宮百合さん。署名は清宮百合様で登録済み。", "spans": [{"start": 4, "end": 8, "label": "private_person"}, {"start": 14, "end": 18, "label": "private_person"}]}
+{"text": "お問い合わせの件、広瀬 理央（ヒロセ リオ）様より再入電。", "spans": [{"start": 9, "end": 14, "label": "private_person"}, {"start": 15, "end": 21, "label": "private_person"}]}
+{"text": "工事担当は南雲・榊原の二名です。", "spans": [{"start": 5, "end": 7, "label": "private_person"}, {"start": 8, "end": 10, "label": "private_person"}]}
+{"text": "回覧先：桑原／東海林／蜂谷（敬称略）", "spans": [{"start": 4, "end": 6, "label": "private_person"}, {"start": 7, "end": 10, "label": "private_person"}, {"start": 11, "end": 13, "label": "private_person"}]}
+{"text": "予約名「宇佐見 有」。受渡日令和7年4月12日。", "spans": [{"start": 4, "end": 9, "label": "private_person"}, {"start": 14, "end": 23, "label": "private_date"}]}
+{"text": "訂正前eri-y@example.invalid→訂正後eri.yagi@example.invalid", "spans": [{"start": 3, "end": 24, "label": "private_email"}, {"start": 28, "end": 52, "label": "private_email"}]}
+{"text": "新しいお届け先は東京都架空区星見台九丁目8番6号 サンプル棟4階です。", "spans": [{"start": 8, "end": 32, "label": "private_address"}]}
+{"text": "開発チームの参加者数：12名、見学者：3名", "spans": []}
+{"text": "参加者：未定、調整中、欠席（敬称略）", "spans": []}
+{"text": "出席者：営業部、総務部、情報システム部", "spans": []}
+{"text": "会員番号の長さは半角8桁です。", "spans": []}
+{"text": "受付番号：未発行　顧客ID：なし", "spans": []}
+{"text": "仕様書のバージョンは 4.12.7 / 旧版は 4.11.2。", "spans": []}
+{"text": "修理部品コード：A-08000001234-X", "spans": []}
+{"text": "デバッグ用定数 0300009876 、桁数は10です。", "spans": []}
+{"text": "連絡先：後日案内／電話番号：登録なし", "spans": []}
+{"text": "当日券は先着順。整理券は配布しません。", "spans": []}
+{"text": "password_hint=orange api_key_name=primary", "spans": []}
+{"text": "設定例 {\"client_secret_required\":true,\"password_length\":12}", "spans": []}
+{"text": "refresh_token_expires_in=3600; token_type=Bearer", "spans": []}
+{"text": "シークレットキーの設定方法をご確認ください。", "spans": []}
+{"text": "残りの処理時間は 03:24:53　完了率 61%", "spans": []}
+{"text": "施設案内　定休日：毎月第2水曜日　税抜 1,200 円", "spans": []}
