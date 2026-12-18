@@ -5,6 +5,15 @@ on:
     branches: [master, develop]
   pull_request:
   workflow_dispatch:
+    inputs:
+      q8:
+        description: Benchmark the pinned Japanese Q8 on develop
+        type: boolean
+        default: false
+      holdout:
+        description: Include aggregate challenge2 scores for a frozen candidate
+        type: boolean
+        default: false
 
 # A new push to a branch cancels its still-running CI for the previous commit.
 concurrency:
@@ -12,6 +21,41 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  # Opt-in only. Public model, read-only checkout, no secrets or prediction artifacts.
+  q8:
+    if: github.ref == 'refs/heads/develop' && (inputs.q8 || contains(github.event.head_commit.message, '[q8]'))
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          ref: 7efb1ed1ac7a001e7e37b07641c640b774fd3940
+          path: baseline
+          submodules: recursive
+          persist-credentials: false
+      - name: Build both CPU binaries on the same runner
+        run: |
+          for dir in baseline .; do
+            (cd "$dir" && cmake --preset release && cmake --build --preset release --target pf-cli -j4)
+          done
+      - name: Check public Q8 and compare CLI results
+        env:
+          HOLDOUT: ${{ inputs.holdout || contains(github.event.head_commit.message, '[holdout]') }}
+        run: |
+          curl -fsSL --retry 3 -o "$RUNNER_TEMP/q8.gguf" \
+            https://huggingface.co/sumeshi/privacy-filter-jp-GGUF/resolve/78475438e390e339d3f019b8295dd0870943d34f/privacy-filter-jp-q8.gguf
+          echo "8d601be998a0351869aa7b4357150969e6d8a138c26c643d5179f2db71655067  $RUNNER_TEMP/q8.gguf" | sha256sum -c -
+          opts=()
+          if [[ "$HOLDOUT" == true ]]; then opts+=(--challenge2); fi
+          python3 scripts/bench_candidate.py --model "$RUNNER_TEMP/q8.gguf" \
+            --baseline baseline/build/release/pf-cli "${opts[@]}"
+
   # No model assets — build matrix, fast tests, generated-file checks.
   fast:
     strategy:
