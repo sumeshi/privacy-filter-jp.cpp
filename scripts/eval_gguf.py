@@ -8,7 +8,8 @@ import subprocess
 import sys
 import time
 
-from evaluation.eval_spans import character_mask, dataset_splits, load, report, score, prf1, mask_metrics, report_mask
+from evaluation.eval_spans import (character_mask, dataset_splits, load, mask_metrics, micro_counts,
+                                   prf1, report, report_mask, score)
 from evaluation.labels import CATEGORY_MAP, OUR_LABELS
 
 
@@ -86,8 +87,7 @@ def suggest(gold, pred, default, baseline=None):
 
 
 def micro_f1(gold, pred):
-    counts = score(gold, pred)
-    return prf1(*(sum(c[k] for c in counts.values()) for k in ("tp", "fp", "fn")))[2]
+    return prf1(*micro_counts(score(gold, pred)))[2]
 
 
 def main():

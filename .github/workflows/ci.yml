@@ -15,7 +15,7 @@ on:
         type: boolean
         default: false
       holdout:
-        description: Include aggregate holdout scores for a frozen candidate
+        description: Include v1 holdout and all Sumi evaluation splits
         type: boolean
         default: false
 
@@ -31,7 +31,11 @@ jobs:
   compare:
     if: github.ref == 'refs/heads/develop' && (inputs.compare || contains(github.event.head_commit.message, '[compare]'))
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        model: [OpenAI, OpenMed, JP]
     steps:
       - uses: actions/checkout@v4
         with:
@@ -41,13 +45,16 @@ jobs:
         with:
           enable-cache: false
       - run: cmake --preset release && cmake --build --preset release --target pf-cli -j4
-      - name: Compare the three verified Q8s
+      - name: Prepare the pinned external benchmark
+        if: inputs.holdout || contains(github.event.head_commit.message, '[holdout]')
+        run: uv run --locked --directory datasets --group parquet scripts/convert_sumi.py
+      - name: Evaluate the verified Q8
         env:
           HOLDOUT: ${{ inputs.holdout || contains(github.event.head_commit.message, '[holdout]') }}
         run: |
           opts=()
-          if [[ "$HOLDOUT" == true ]]; then opts+=(--holdout); fi
-          uv run --locked scripts/bench_candidate.py --compare-models "$RUNNER_TEMP/models" "${opts[@]}"
+          if [[ "$HOLDOUT" == true ]]; then opts+=(--holdout --external datasets/generated/sumi); fi
+          uv run --locked scripts/bench_candidate.py --compare-models "$RUNNER_TEMP/models" --only "${{ matrix.model }}" "${opts[@]}"
 
   # Opt-in only. Public model, read-only checkout, no secrets or prediction artifacts.
   q8:

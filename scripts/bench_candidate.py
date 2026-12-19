@@ -11,7 +11,9 @@ import tempfile
 import time
 
 from eval_gguf import preserves_coverage, run_cli
-from evaluation.eval_spans import dataset_splits, load, mask_metrics, span_set
+from evaluation.eval_spans import (bootstrap_f1, dataset_splits, load, mask_metrics,
+                                   micro_counts, prf1, score, span_set)
+from training.training_data import normalized_text, template
 
 ROOT = Path(__file__).resolve().parents[1]
 JP = json.loads((ROOT / "packaging/model.json").read_text(encoding="utf-8"))
@@ -62,26 +64,63 @@ def summary(gold, pred):
             f"extra characters {m['extra']}/{m['other']}")
 
 
+def model_summary(gold, pred):
+    m = mask_metrics(gold, pred)
+    extra = f"extra characters {m['extra']}/{m['other']}"
+    if not m["positive_docs"]:
+        flagged = sum(bool(row["spans"]) for row in pred)
+        return f"false-positive documents {flagged}/{len(gold)}, {extra}"
+    tp, fp, fn = micro_counts(score(gold, pred))
+    precision, recall, f1 = prf1(tp, fp, fn)
+    low, high = bootstrap_f1(gold, pred)
+    return (f"TP {tp}, FP {fp}, FN {fn}, precision {precision:.4f}, recall {recall:.4f}, "
+            f"micro F1 {f1:.4f} (95% CI {low:.4f}–{high:.4f}), "
+            f"covered characters {m['covered']}/{m['pii']}, "
+            f"complete documents {m['safe_docs']}/{m['positive_docs']}, {extra}")
+
+
 def compare_models(args):
     sets = benchmark_sets(args.holdout)
-    for name, pin in MODELS.items():
-        path = verified_q8(args.compare_models, *pin)
-        cmd = [args.cli, "classify", "--model", str(path), "--jsonl", "--device", "cpu"]
-        if args.model_only:
-            cmd.append("--model-only")
+    if args.external:
+        paths = sorted(args.external.glob("*.jsonl"))
+        if not paths:
+            raise ValueError("no external evaluation JSONL files")
+        for path in paths:
+            sets[f"{args.external.name}/{path.stem}"] = load(path)
+
+    # Audit the published training shards. Never filter test examples after seeing scores.
+    train, _ = dataset_splits()
+    rows = [row for path in train for row in load(path)]
+    texts = {normalized_text(r["text"]) for r in rows}
+    templates = set(map(template, rows))
+    for split, gold in sets.items():
+        if not gold:
+            raise ValueError(f"empty evaluation set: {split}")
+        matches = sum(normalized_text(r["text"]) in texts for r in gold)
+        shared = sum(template(r) in templates for r in gold)
+        report(f"{split} | {len(gold)} documents vs {len(rows)} bundled training rows: "
+               f"{matches} normalized text matches, {shared} template matches")
+
+    for name in ([args.only] if args.only else MODELS):
+        path = verified_q8(args.compare_models, *MODELS[name])
+        cmd = [args.cli, "classify", "--model", str(path), "--jsonl", "--device", "cpu",
+               "--model-only", "--threshold", "0.5", "--window", "4096", "--threads", str(args.threads)]
         for split, gold in sets.items():
-            report(f"{name} {split} | {summary(gold, run_cli(cmd, gold))}")
+            report(f"{name} {split} | {model_summary(gold, run_cli(cmd, gold))}")
 
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__)
-    ap.add_argument("--compare-models", type=Path, metavar="DIR", help="cache and compare three pinned Q8s")
+    ap.add_argument("--compare-models", type=Path, metavar="DIR",
+                    help="compare pinned Q8s with --model-only and a fixed threshold of 0.5")
+    ap.add_argument("--only", choices=MODELS, help="run one model of the comparison")
+    ap.add_argument("--external", type=Path, metavar="DIR", help="also compare on each JSONL file in DIR")
     ap.add_argument("--model")
     ap.add_argument("--baseline")
     ap.add_argument("--cli", default="build/release/pf-cli")
     ap.add_argument("--rounds", type=int, default=3)
     ap.add_argument("--threads", type=int, default=3)
-    ap.add_argument("--holdout", action="store_true", help="include the final evaluation set")
+    ap.add_argument("--holdout", action="store_true", help="include the public v1 holdout")
     ap.add_argument("--model-only", action="store_true", help="disable the application rules and address override")
     args = ap.parse_args()
     if args.rounds < 1 or args.threads < 1:
@@ -91,6 +130,8 @@ def main():
         if args.model or args.baseline:
             ap.error("--compare-models cannot be combined with --model or --baseline")
         return compare_models(args)
+    if args.external or args.only:
+        ap.error("--external and --only require --compare-models")
     if not args.model:
         ap.error("provide --compare-models DIR or --model FILE")
     flags = ["classify", "--model", args.model, "--device", "cpu", "--jsonl"]

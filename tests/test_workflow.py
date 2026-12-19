@@ -7,8 +7,9 @@ import unittest
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
-from eval_gguf import convert, preserves_coverage, run_cli, suggest
-from evaluation.eval_spans import mask_metrics
+from bench_candidate import compare_models, model_summary
+from eval_gguf import convert, micro_f1, preserves_coverage, run_cli, suggest
+from evaluation.eval_spans import bootstrap_f1, mask_metrics, micro_counts, score
 from evaluation.run_pf_hf import postprocess, remap_and_merge
 from training.training_data import exclude_templates, load_training_rows, split_rows, template
 
@@ -18,6 +19,38 @@ def row(text, *ranges):
 
 
 class WorkflowTests(unittest.TestCase):
+    def test_exact_micro_f1_counts_wrong_types_boundaries_and_negatives(self):
+        gold = [row("a bc de", (0, 1), (2, 4), (5, 7)), row("x")]
+        pred = [row("a bc de", (0, 1), (2, 4), (5, 6)), row("x", (0, 1))]
+        pred[0]["spans"][1]["label"] = "secret"
+        self.assertEqual(micro_counts(score(gold, pred)), (1, 3, 2))
+        self.assertAlmostEqual(micro_f1(gold, pred), 2 / 7)
+        self.assertIn("micro F1 0.2857", model_summary(gold, pred))
+        self.assertEqual(bootstrap_f1(gold[:1], gold[:1], samples=100), (1, 1))
+        self.assertEqual(bootstrap_f1(gold, pred, samples=100), (0, 1/3))
+        negatives = model_summary(gold[1:], pred[1:])
+        self.assertIn("false-positive documents 1/1", negatives)
+        self.assertNotIn("F1", negatives)
+
+    @patch("bench_candidate.report")
+    @patch("bench_candidate.run_cli")
+    @patch("bench_candidate.verified_q8")
+    def test_fixed_q8_comparison(self, fetch, run, report):
+        from types import SimpleNamespace
+        run.side_effect = lambda cmd, rows: rows
+        with tempfile.TemporaryDirectory() as tmp, patch("bench_candidate.benchmark_sets", return_value={}):
+            path = Path(tmp) / "example.jsonl"
+            path.write_text(json.dumps(row("example")), encoding="utf-8")
+            compare_models(SimpleNamespace(holdout=False, external=Path(tmp), only=None, compare_models=tmp,
+                                           cli="pf-cli", threads=3))
+        self.assertEqual(run.call_count, 3)
+        for call in run.call_args_list:
+            cmd, gold = call.args
+            self.assertEqual(gold, [row("example")])
+            self.assertIn("--model-only", cmd)
+            self.assertEqual(cmd[cmd.index("--threshold")+1], "0.5")
+            self.assertNotIn("--label-threshold", cmd)
+
     def test_boundary(self):
         for sep in [":", "：", " =：　"]:
             text = sep + "abc@x.test"
@@ -81,17 +114,18 @@ class WorkflowTests(unittest.TestCase):
 
     def test_templates_never_cross_splits(self):
         rows = [row(p + name, (2, 3)) for p in ["名:", "名：", "姓:", "姓："] for name in "甲乙"]
-        train, val = split_rows(rows, .25, 9)
-        self.assertEqual(len(val), 2)
+        train, val = split_rows(rows, .5, 9)
+        self.assertEqual(len(val), 4)
         self.assertFalse(set(map(template, train)) & set(map(template, val)))
-        self.assertEqual((train, val), split_rows(rows, .25, 9))
+        self.assertEqual((train, val), split_rows(rows, .5, 9))
+        self.assertEqual(template(row("Ａ ： 田中", (4, 6))), template(row("a:山", (2, 3))))
         self.assertEqual(split_rows(rows, 0, 9)[1], [])
 
     def test_exclude_benchmark_templates(self):
         with tempfile.TemporaryDirectory() as d:
             bench = Path(d) / "eval.jsonl"
             bench.write_text(json.dumps(row("宛先:a", (3, 4))) + "\n" + json.dumps(row("v2.1")), encoding="utf-8")
-            rows = [row("宛先:bbbb", (3, 7)), row("v13.22"), row("合計13.22")]
+            rows = [row("宛先：bbbB", (3, 7)), row("Ｖ１３.22"), row("合計13.22")]
             self.assertEqual(exclude_templates(rows, [bench]), rows[2:])
 
     def test_deduplicate_before_split(self):

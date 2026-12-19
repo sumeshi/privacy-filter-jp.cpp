@@ -32,6 +32,8 @@ CATEGORY_MAP = {
     "ACCOUNTNAME": "account_number",
     "BANKACCOUNT": "account_number",
     "BANK_ACCOUNT": "account_number",
+    "CREDITCARDNUMBER": "account_number",
+    "CREDIT_CARD": "account_number",
     "IBAN": "account_number",
     "SECRET": "secret",
     "APIKEY": "secret",

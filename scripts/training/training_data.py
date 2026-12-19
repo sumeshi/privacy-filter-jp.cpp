@@ -2,6 +2,12 @@
 import json
 import random
 import re
+import unicodedata
+
+
+def normalized_text(text: str) -> str:
+    """Compare Japanese templates across width, case and spacing variants."""
+    return "".join(unicodedata.normalize("NFKC", text).casefold().split())
 
 
 def template(row: dict) -> tuple:
@@ -12,7 +18,7 @@ def template(row: dict) -> tuple:
         key.append((text[cursor:s["start"]], s["label"]))
         cursor = s["end"]
     key.append((text[cursor:], None))
-    return tuple((re.sub(r"\d+", "#", part), label) for part, label in key)
+    return tuple((re.sub(r"\d+", "#", normalized_text(part)), label) for part, label in key)
 
 
 def load_training_rows(paths: list[str], skip_first_lines: int) -> list[dict]:

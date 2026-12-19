@@ -15,6 +15,8 @@ the same span format, then compare:
 import argparse
 import json
 from pathlib import Path
+import random
+from statistics import quantiles
 import sys
 
 
@@ -80,20 +82,39 @@ def prf1(tp: int, fp: int, fn: int) -> tuple[float, float, float]:
     return precision, recall, f1
 
 
+def micro_counts(counts):
+    return tuple(sum(c[key] for c in counts.values()) for key in ("tp", "fp", "fn"))
+
+
+def bootstrap_f1(gold, pred, *, samples=10000, seed=0):
+    """95% percentile interval for exact micro F1. Keep each document intact."""
+    docs = [micro_counts(score([g], [p])) for g, p in zip(gold, pred, strict=True)]
+    if not any(tp + fn for tp, _, fn in docs):
+        raise ValueError("F1 requires an annotated evaluation set")
+    rng = random.Random(seed)
+    values = []
+    for _ in range(samples):
+        tp = fp = fn = 0
+        for t, p, n in rng.choices(docs, k=len(docs)):
+            tp += t
+            fp += p
+            fn += n
+        values.append(prf1(tp, fp, fn)[2])
+    cuts = quantiles(values, n=40, method="inclusive")
+    return cuts[0], cuts[-1]
+
+
 def report(counts: dict[str, dict[str, int]]) -> None:
     header = f"{'label':<22}{'tp':>6}{'fp':>6}{'fn':>6}{'precision':>11}{'recall':>9}{'f1':>9}{'partial-fn':>12}"
     print(header)
     print("-" * len(header))
 
-    total_tp = total_fp = total_fn = 0
+    total_tp, total_fp, total_fn = micro_counts(counts)
     macro_f1s = []
     for label in sorted(counts):
         c = counts[label]
         p, r, f1 = prf1(c["tp"], c["fp"], c["fn"])
         macro_f1s.append(f1)
-        total_tp += c["tp"]
-        total_fp += c["fp"]
-        total_fn += c["fn"]
         print(f"{label:<22}{c['tp']:>6}{c['fp']:>6}{c['fn']:>6}{p:>11.3f}{r:>9.3f}{f1:>9.3f}{c['partial']:>12}")
 
     print("-" * len(header))
