@@ -22,12 +22,14 @@ class PublicationTests(unittest.TestCase):
         ])
         api.model_info.return_value = info
         api.create_commit.return_value.oid = "new"
-        rows = [f"| {split} | {name} | 0.500 | 1/2 | 1/2 | 1/2 | 0/3 |"
-                for split in ("eval2", "challenge2") for name in candidate.PINNED]
+        original = [f"| {split} | {name} | 0.500 | 1/3 | 1/2 | 1/2 | 0/3 |"
+                    for split in ("eval2", "challenge2") for name in candidate.PINNED]
+        rows = [f"| {split} | {name} | 1/2 | 2/3 | 0/3 |"
+                for split in ("Development", "Holdout") for name in candidate.PINNED]
         with tempfile.TemporaryDirectory() as directory, patch("builtins.print"):
             path = Path(directory) / "README.md"
             api.hf_hub_download.return_value = path
-            path.write_text("# Old card\n" + "\n".join(rows), encoding="utf-8")
+            path.write_text("# Old card\n" + "\n".join(original), encoding="utf-8")
             updated = Path(directory) / "updated.md"
             updated.write_bytes(candidate.model_card(candidate.PINNED, rows))
             api.hf_hub_download.side_effect = [path, updated]
@@ -95,7 +97,7 @@ class PublicationTests(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, "checksums"):
             candidate.publish(api, dict, paths, digests, card)
 
-    @unittest.skipUnless(importlib.util.find_spec("gguf"), "install scripts/requirements.txt for GGUF checks")
+    @unittest.skipUnless(importlib.util.find_spec("gguf"), "use uv run --group train-cpu for GGUF checks")
     def test_requantization_and_legacy_header(self):
         import gguf
         import numpy as np

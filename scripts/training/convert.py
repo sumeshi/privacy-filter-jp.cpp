@@ -12,9 +12,9 @@ The Japanese GGUF built with this script is published at:
   - https://huggingface.co/sumeshi/privacy-filter-jp-GGUF
 
 Usage:
-  python scripts/training/convert.py --model runs/pf-jp/model-ft \\
+  uv run --group train scripts/training/convert.py --model runs/pf-jp/model-ft \\
       --outfile runs/pf-jp/privacy-filter-jp-f16.gguf --name privacy-filter-jp
-  python scripts/training/convert.py --model <dir> --outtype f32 --outfile pf-f32.gguf
+  uv run --group train scripts/training/convert.py --model <dir> --outtype f32 --outfile pf-f32.gguf
 
 The architecture (gpt-oss MoE body re-purposed as a bidirectional token
 classifier): 8 layers, 14/2 heads, head_dim 64, d_model 640, 128 experts top-4,

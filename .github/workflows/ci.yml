@@ -15,7 +15,7 @@ on:
         type: boolean
         default: false
       holdout:
-        description: Include aggregate challenge2 scores for a frozen candidate
+        description: Include aggregate holdout scores for a frozen candidate
         type: boolean
         default: false
 
@@ -37,14 +37,17 @@ jobs:
         with:
           submodules: recursive
           persist-credentials: false
+      - uses: astral-sh/setup-uv@37802adc94f370d6bfd71619e3f0bf239e1f3b78 # v7
+        with:
+          enable-cache: false
       - run: cmake --preset release && cmake --build --preset release --target pf-cli -j4
       - name: Compare the three verified Q8s
         env:
           HOLDOUT: ${{ inputs.holdout || contains(github.event.head_commit.message, '[holdout]') }}
         run: |
           opts=()
-          if [[ "$HOLDOUT" == true ]]; then opts+=(--challenge2); fi
-          python3 scripts/bench_candidate.py --compare-models "$RUNNER_TEMP/models" "${opts[@]}"
+          if [[ "$HOLDOUT" == true ]]; then opts+=(--holdout); fi
+          uv run --locked scripts/bench_candidate.py --compare-models "$RUNNER_TEMP/models" "${opts[@]}"
 
   # Opt-in only. Public model, read-only checkout, no secrets or prediction artifacts.
   q8:
@@ -58,26 +61,21 @@ jobs:
         with:
           submodules: recursive
           persist-credentials: false
-      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@37802adc94f370d6bfd71619e3f0bf239e1f3b78 # v7
         with:
-          ref: e6c0100d2fb6e1d9061740b1121c49e82ac9a319
-          path: baseline
-          submodules: recursive
-          persist-credentials: false
-      - name: Build both CPU binaries on the same runner
+          enable-cache: false
+      - run: cmake --preset release && cmake --build --preset release --target pf-cli -j4
+      - name: Compare sequential and packed Q8 inference
         run: |
-          for dir in baseline .; do
-            (cd "$dir" && cmake --preset release && cmake --build --preset release --target pf-cli -j4)
-          done
-      - name: Check public Q8 and compare CLI results
-        env:
-          HOLDOUT: ${{ inputs.holdout || contains(github.event.head_commit.message, '[holdout]') }}
+          uv run --locked packaging/check.py --model-only "$RUNNER_TEMP/q8.gguf"
+          uv run --locked scripts/bench_candidate.py --model "$RUNNER_TEMP/q8.gguf"
+      - name: Test the CLI with the recommended Q8
+        shell: bash
         run: |
-          python3 packaging/check.py --model-only "$RUNNER_TEMP/q8.gguf"
-          opts=()
-          if [[ "$HOLDOUT" == true ]]; then opts+=(--challenge2); fi
-          python3 scripts/bench_candidate.py --model "$RUNNER_TEMP/q8.gguf" \
-            --baseline baseline/build/release/pf-cli "${opts[@]}"
+          PF_TEST_GGUF="$RUNNER_TEMP/q8.gguf" uv run --locked -m unittest discover -v -s tests -p test_cli.py 2>&1 | tee "$RUNNER_TEMP/cli.log" || {
+            grep -E '^(FAIL|ERROR):' "$RUNNER_TEMP/cli.log" | sed 's/^/::error::/'
+            exit 1
+          }
 
   # The Packages workflow also runs CTest with Linux GCC and Windows MSVC.
   fast:
@@ -88,22 +86,22 @@ jobs:
         with:
           submodules: recursive
           persist-credentials: false
-      - uses: actions/setup-python@v5
+      - uses: astral-sh/setup-uv@37802adc94f370d6bfd71619e3f0bf239e1f3b78 # v7
         with:
-          python-version: '3.13'
+          enable-cache: false
       - name: Build and test with sanitizers
         env: { CC: clang, CXX: clang++ }
         run: |
           cmake --preset debug -DGGML_NATIVE=OFF
           cmake --build --preset debug -j4
           ctest --preset debug -LE model --no-tests=error
-      - name: Check Python tools and benchmark data
+      - name: Check locked tools and benchmark data
         run: |
-          python3 -m unittest discover -s tests
-          python3 -m unittest discover -s datasets/tests
-          python3 datasets/scripts/validate_jsonl.py datasets/benchmark/*.jsonl datasets/samples/*.jsonl
-          python3 datasets/scripts/validate_jsonl.py --strict-duplicates datasets/generated/*.jsonl --against datasets/benchmark/*.jsonl
+          uv run --locked -m unittest discover -s tests
+          uv run --locked --directory datasets -m unittest discover -s tests
+          uv run --locked --directory datasets scripts/validate_jsonl.py
+          uv run --locked --directory datasets scripts/validate_jsonl.py samples/annotations.jsonl tests/fixtures/regression.jsonl
       - name: Rebuild tokenizer table with CPython 3.13 (Unicode 15.1)
         run: |
-          python3 src/gen_unicode.py > "$RUNNER_TEMP/unicode_data.inc"
+          uv run --locked src/gen_unicode.py > "$RUNNER_TEMP/unicode_data.inc"
           diff -u src/unicode_data.inc "$RUNNER_TEMP/unicode_data.inc"

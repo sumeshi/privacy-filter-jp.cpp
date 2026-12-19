@@ -5,7 +5,7 @@ Copies every KV field and tensor verbatim, except tensors whose name matches
 --match (default: the MoE expert weights), which are quantized to Q8_0. Used to
 test the hypothesis that ggml's int8 mul_mat_id kernel beats the f16 path on CPU.
 
-  python scripts/training/requant_q8.py --in f16.gguf --out q8.gguf [--match SUBSTR ...]
+  uv run --group train scripts/training/requant_q8.py --in f16.gguf --out q8.gguf [--match SUBSTR ...]
 """
 from __future__ import annotations
 

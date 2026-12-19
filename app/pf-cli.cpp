@@ -1,7 +1,4 @@
 // pf-cli — inspect and run the privacy-filter model.
-//   cat text.txt | pf-cli redact <model.gguf> [--threshold 0.5] [--device cpu] [--labels]
-//   cat text.txt | pf-cli classify <model.gguf> [--threshold 0.5] [--device cpu]
-//   pf-cli info <model.gguf>
 #include "gguf_loader.h"
 #include "pf.h"
 #include "json11.hpp"
@@ -15,6 +12,7 @@
 #include <algorithm>
 #include <charconv>
 #include <cmath>
+#include <fstream>
 #include <iostream>
 #include <map>
 #include <memory>
@@ -28,6 +26,8 @@
 #  ifndef NOMINMAX
 #    define NOMINMAX
 #  endif
+#  include <fcntl.h>
+#  include <io.h>
 #  include <windows.h>
 #endif
 
@@ -139,8 +139,8 @@ static int tok_batch(const char * gguf, const char * in_path, const char * out_p
 using json11::Json;
 using pf::cli::detection;
 
-static Json entity_json(const std::string & text, const detection & e) {
-    Json::object o{{"entity_group", e.label}, {"start", e.start}, {"end", e.end},
+static Json entity_json(const std::string & text, const detection & e, int prefix_bytes = 0) {
+    Json::object o{{"entity_group", e.label}, {"start", e.start + prefix_bytes}, {"end", e.end + prefix_bytes},
                    {"score", e.score}, {"text", text.substr(e.start, e.end - e.start)}};
     if (e.rule) o["source"] = "rule";
     return o;
@@ -149,51 +149,40 @@ static Json entity_json(const std::string & text, const detection & e) {
 static int usage(int rc = 2) {
     FILE * out = rc == 0 ? stdout : stderr;
     std::fprintf(out,
-        "usage:\n"
-        "  pf-cli mask input.txt [--model model.gguf]  -> input.masked.txt (UTF-8, no overwrite)\n"
-        "  pf-cli --version    show build and recommended Q8 download\n"
-        "  cat input.txt | pf-cli redact <model.gguf> [--threshold 0.5] [--device cpu] [--labels]\n"
-        "  cat input.txt | pf-cli classify <model.gguf> [--threshold 0.5] [--device cpu]\n"
-        "  pf-cli info <model.gguf>\n"
+        "Usage\n"
+        "  pf-cli mask     input.txt   [--model PATH] [options]   Save input.masked.txt\n"
+        "  pf-cli redact   [input.txt] [--model PATH] [options]   Write masked text to stdout\n"
+        "  pf-cli classify [input.txt] [--model PATH] [options]   Write detections as JSON\n"
+        "  pf-cli info                 [--model PATH]             Show model metadata\n"
+        "  pf-cli --version                                       Show build and model URL\n"
         "\n"
-        "redact output:\n"
-        "  default       replace each detected span with ***\n"
-        "  --labels      replace spans with labels like [PERSON] and [ADDRESS]\n"
-        "  --replacement TEXT   choose a custom replacement\n"
+        "The default model is %s beside pf-cli.\n"
+        "redact and classify read stdin when no file is given.\n"
         "\n"
-        "devices:\n"
-        "  cpu, gpu, cuda, vulkan, cuda:N, vulkan:N\n"
+        "Detection options\n"
+        "  --model-only           Disable structured rules and the address threshold override\n"
+        "  --threshold N          Set a common threshold (defaults to 0.5, or 0.85 for addresses)\n"
+        "  --label-threshold LABEL=N  Override a threshold, e.g. private_email=0.4 (repeatable)\n"
+        "  --device DEVICE        cpu (default), gpu, cuda, vulkan, cuda:N or vulkan:N\n"
+        "  --threads N|auto       CPU threads (default auto)\n"
+        "  --window N|auto        Tokens per window (default 4096)\n"
         "\n"
-        "examples:\n"
-        "  echo 'お問い合わせは山田太郎（taro@example.com）まで' | pf-cli redact privacy-filter-jp-q8.gguf\n"
-        "  echo 'お問い合わせは山田太郎（taro@example.com）まで' | pf-cli redact privacy-filter-jp-q8.gguf --labels\n"
-        "  echo '...' | pf-cli classify privacy-filter-jp-q8.gguf --threshold 0.5\n"
+        "mask and redact\n"
+        "  --labels               Use labels such as [PERSON] and [ADDRESS]\n"
+        "  --replacement TEXT     Set the replacement string (default ***)\n"
         "\n"
-        "note:\n"
-        "  --jsonl      process one {\"text\":\"...\"} per line with one model load\n"
-        "  --batch-tokens N  pack short JSONL records (1-1024, buffered, off by default)\n"
-        "  --structured add email, URL, Japanese phone and key=value rules\n"
-        "  --label-threshold private_email=0.4  override a label threshold (repeatable)\n"
-        "  --window N|auto    forward window in tokens (default 4096)\n"
-        "  --threads N        CPU threads (default auto)\n"
-        "\n"
-        "developer:\n"
-        "  pf-cli --model <model.gguf> --tokens <tokens.i32> [--device cpu]\n");
+        "redact and classify\n"
+        "  --jsonl                Read one {\"text\":\"...\"} record per line from a file or stdin\n"
+        "  --batch-tokens N       Pack short JSONL records (1-1024, off by default)\n",
+        pf::app::model);
     return rc;
 }
 
-struct text_cli_args {
+struct text_cli_args : pf::app::options {
     std::string model;
-    std::string device = "cpu";
-    std::string replacement = "***";
-    float threshold = 0.5f;
-    bool labels = false;
+    std::string input;
     bool jsonl = false;
-    bool structured = false;
     int batch_tokens = 0;
-    int window = 4096;
-    int threads = 0;
-    pf::app::thresholds thresholds;
 };
 
 static bool parse_float(const char * s, float & out) {
@@ -205,13 +194,26 @@ static bool parse_float(const char * s, float & out) {
     return true;
 }
 
-static bool parse_text_args(int argc, char ** argv, int model_i, text_cli_args & out) {
-    if (model_i >= argc) return false;
-    out.model = argv[model_i];
-    for (int i = model_i + 1; i < argc; i++) {
+static bool parse_text_args(int argc, char ** argv, text_cli_args & out) {
+    const std::string command = argv[1];
+    bool replacement_set = false;
+    pf::app::thresholds custom;
+    for (int i = 2; i < argc; i++) {
         const std::string a = argv[i];
-        if (a == "--threshold" || a == "-t") {
+        if (a == "--model") {
+            if (!out.model.empty() || ++i >= argc || !*argv[i] || argv[i][0] == '-') {
+                std::fprintf(stderr, "Specify --model PATH once.\n");
+                return false;
+            }
+            out.model = argv[i];
+        } else if (command == "info") {
+            return false;
+        } else if (a == "--model-only") {
+            out.model_only = true;
+            out.overrides.clear();
+        } else if (a == "--threshold" || a == "-t") {
             if (++i >= argc || !parse_float(argv[i], out.threshold)) return false;
+            out.overrides.clear();
         } else if (a == "--label-threshold") {
             if (++i >= argc) return false;
             const std::string spec = argv[i];
@@ -222,8 +224,8 @@ static bool parse_text_args(int argc, char ** argv, int model_i, text_cli_args &
             if (label != "private_address" && label != "private_person" && label != "private_email" &&
                 label != "private_date" && label != "private_phone" && label != "private_url" &&
                 label != "account_number" && label != "secret") return false;
-            out.thresholds[label] = v;
-        } else if (a == "--jsonl") {
+            custom[label] = v;
+        } else if (a == "--jsonl" && command != "mask") {
             out.jsonl = true;
         } else if (a == "--batch-tokens") {
             if (++i >= argc) return false;
@@ -232,8 +234,6 @@ static bool parse_text_args(int argc, char ** argv, int model_i, text_cli_args &
             const auto parsed = std::from_chars(v.data(), end, out.batch_tokens);
             if (parsed.ec != std::errc() || parsed.ptr != end ||
                 out.batch_tokens < 1 || out.batch_tokens > 1024) return false;
-        } else if (a == "--structured") {
-            out.structured = true;
         } else if (a == "--window" || a == "--threads") {
             if (++i >= argc) return false;
             int & n = a == "--threads" ? out.threads : out.window;
@@ -247,53 +247,91 @@ static bool parse_text_args(int argc, char ** argv, int model_i, text_cli_args &
         } else if (a == "--device" || a == "-d") {
             if (++i >= argc) return false;
             out.device = argv[i];
-        } else if (a == "--labels") {
+        } else if (a == "--labels" && command != "classify") {
             out.labels = true;
-        } else if (a == "--replacement") {
+        } else if (a == "--replacement" && command != "classify") {
             if (++i >= argc) return false;
             out.replacement = argv[i];
-        } else if (a == "--help" || a == "-h") {
-            return false;
-        } else if (!a.empty() && a[0] == '-') {
-            std::fprintf(stderr, "unknown option: %s\n", a.c_str());
+            replacement_set = true;
+        } else if (a.empty() || a[0] == '-' || !out.input.empty()) {
             return false;
         } else {
-            float threshold = 0.0f;
-            if (parse_float(a.c_str(), threshold)) out.threshold = threshold;
-            else out.device = a;
+            out.input = a;
         }
     }
-    return !out.batch_tokens || out.jsonl;
+    if (command == "mask" && out.input.empty()) return false;
+    if ((out.batch_tokens && !out.jsonl) || (out.labels && replacement_set)) return false;
+    if (!out.input.empty()) {
+        auto ext = std::filesystem::u8path(out.input).extension().u8string();
+        for (auto & c : ext) if (c >= 'A' && c <= 'Z') c += 'a' - 'A';
+        if (ext == ".gguf") {
+            std::fprintf(stderr, "Specify the model with --model PATH.\n");
+            return false;
+        }
+        if (out.jsonl && ext != ".jsonl") return false;
+    }
+    for (const auto & item : custom) out.overrides[item.first] = item.second;
+    if (out.model.empty())
+        out.model = pf::app::default_model(std::filesystem::u8path(argv[0])).u8string();
+    return true;
 }
 
-static bool read_stdin(std::string & text) {
+static bool read_stdin(std::string & text, bool & bom) {
     char buf[65536];
     size_t r;
     while ((r = std::fread(buf, 1, sizeof(buf), stdin)) > 0) text.append(buf, r);
     if (std::ferror(stdin)) return false;
-    if (!text.empty() && text.back() == '\n') text.pop_back();
+    if (text.size() > INT32_MAX) return false;
+    bom = text.compare(0, 3, "\xef\xbb\xbf") == 0;
+    if (bom) text.erase(0, 3);
     return true;
 }
 
 static bool write_result(const text_cli_args & a, const std::string & text, bool classify,
-                         std::vector<pf_entity> & ents) {
-    const auto hits = pf::app::detections(text, ents, a.thresholds, a.threshold, a.structured);
+                         std::vector<pf_entity> & ents, bool bom = false) {
+    const auto hits = pf::app::detections(text, ents, a);
     std::string result;
     if (classify) {
         Json::array spans;
-        for (const auto & e : hits) spans.push_back(entity_json(text, e));
+        for (const auto & e : hits) spans.push_back(entity_json(text, e, bom ? 3 : 0));
         result = Json(std::move(spans)).dump();
     } else {
-        result = pf::app::redact(text, hits, a.labels, a.replacement);
+        result = pf::app::redact(text, hits, a);
         if (a.jsonl) result = Json(Json::object{{"text", std::move(result)}}).dump();
     }
-    std::cout << result << '\n' << std::flush;
+    if (!classify && !a.jsonl) {
+        if (bom) std::cout << "\xef\xbb\xbf";
+        std::cout << result << std::flush;
+    } else {
+        std::cout << result << '\n' << std::flush;
+    }
     return std::cout.good();
 }
 
-static int run_text_mode(bool classify_mode, int argc, char ** argv, int model_i) {
-    text_cli_args a;
-    if (!parse_text_args(argc, argv, model_i, a)) return usage();
+static int run_text_mode(bool classify_mode, const text_cli_args & a) {
+#ifdef _WIN32
+    if (!a.jsonl && a.input.empty()) _setmode(_fileno(stdin), _O_BINARY);
+    if (!a.jsonl && !classify_mode) _setmode(_fileno(stdout), _O_BINARY);
+#endif
+    std::string line;
+    bool bom = false;
+    std::ifstream file;
+    if (!a.input.empty()) {
+        const auto input = std::filesystem::u8path(a.input);
+        if (a.jsonl) {
+            file.open(input);
+            if (!file) {
+                std::fprintf(stderr, "Cannot open the JSONL file.\n");
+                return 1;
+            }
+        } else {
+            const auto error = pf::app::read_text_file(input, line, bom);
+            if (!error.empty()) {
+                std::fprintf(stderr, "%s\n", error.c_str());
+                return 1;
+            }
+        }
+    }
 
     std::unique_ptr<pf_ctx, decltype(&pf_free)> ctx(pf_load(a.model.c_str(), a.device.c_str(), a.threads), pf_free);
     if (const auto * error = pf_last_error(ctx.get())) {
@@ -301,8 +339,7 @@ static int run_text_mode(bool classify_mode, int argc, char ** argv, int model_i
         return 1;
     }
     pf_set_window(ctx.get(), a.window);
-    float minimum = a.threshold;
-    for (const auto & entry : a.thresholds) minimum = std::min(minimum, entry.second);
+    const float minimum = a.minimum_threshold();
     auto fail = [&]() {
         const char * err = pf_last_error(ctx.get());
         std::fprintf(stderr, "classify: %s\n", err ? err : "invalid input size or allocation failure");
@@ -311,11 +348,10 @@ static int run_text_mode(bool classify_mode, int argc, char ** argv, int model_i
     auto process = [&](const std::string & text) {
         std::vector<pf_entity> ents;
         if (pf::classify_candidates(ctx.get(), text.data(), text.size(), minimum, ents) != 0) return fail();
-        return write_result(a, text, classify_mode, ents);
+        return write_result(a, text, classify_mode, ents, bom);
     };
-    std::string line;
     if (!a.jsonl) {
-        if (!read_stdin(line)) {
+        if (a.input.empty() && !read_stdin(line, bom)) {
             std::fprintf(stderr, "failed to read stdin\n");
             return 1;
         }
@@ -336,7 +372,8 @@ static int run_text_mode(bool classify_mode, int argc, char ** argv, int model_i
         return true;
     };
     size_t number = 0;
-    while (std::getline(std::cin, line)) {
+    std::istream & records = file.is_open() ? file : std::cin;
+    while (std::getline(records, line)) {
         ++number;
         std::string error;
         const auto row = Json::parse(line, error);
@@ -356,7 +393,7 @@ static int run_text_mode(bool classify_mode, int argc, char ** argv, int model_i
             return 1;
         }
     }
-    return flush() && std::cin.eof() && !std::cin.bad() ? 0 : 1;
+    return flush() && records.eof() && !records.bad() ? 0 : 1;
 }
 
 static int run(int argc, char ** argv) {
@@ -374,28 +411,22 @@ static int run(int argc, char ** argv) {
                     pf::app::version, pf::app::download, pf::app::sha256);
         return 0;
     }
-    if (std::strcmp(argv[1], "mask") == 0) {
-        if (argc == 3 && std::strcmp(argv[2], "--help") == 0) return usage(0);
-        if (argc != 3 && !(argc == 5 && std::strcmp(argv[3], "--model") == 0)) return usage();
-        const auto input = std::filesystem::u8path(argv[2]);
-        const auto weights = argc == 5 ? std::filesystem::u8path(argv[4])
-                                       : pf::app::default_model(std::filesystem::u8path(argv[0]));
-        const auto error = pf::app::mask_file(input, weights);
+    const std::string command = argv[1];
+    if (command == "mask" || command == "redact" || command == "classify" || command == "info") {
+        if (argc == 3 && (std::strcmp(argv[2], "--help") == 0 || std::strcmp(argv[2], "-h") == 0))
+            return usage(0);
+        text_cli_args args;
+        if (!parse_text_args(argc, argv, args)) return usage();
+        if (command == "info") return info(args.model.c_str());
+        if (command != "mask") return run_text_mode(command == "classify", args);
+        const auto input = std::filesystem::u8path(args.input);
+        const auto error = pf::app::mask_file(input, std::filesystem::u8path(args.model), args);
         if (!error.empty()) {
             std::fprintf(stderr, "%s\n", error.c_str());
             return 1;
         }
         std::printf("%s\n", pf::app::output_path(input).u8string().c_str());
         return 0;
-    }
-    if (argc == 3 && (std::strcmp(argv[1], "info") == 0 || std::strcmp(argv[1], "--info") == 0)) {
-        return info(argv[2]);
-    }
-    if (std::strcmp(argv[1], "redact") == 0 || std::strcmp(argv[1], "--redact") == 0) {
-        return run_text_mode(false, argc, argv, 2);
-    }
-    if (std::strcmp(argv[1], "classify") == 0 || std::strcmp(argv[1], "--classify") == 0) {
-        return run_text_mode(true, argc, argv, 2);
     }
     if (argc == 5 && std::strcmp(argv[1], "--tok-batch") == 0) {
         return tok_batch(argv[2], argv[3], argv[4]);
@@ -418,16 +449,7 @@ static int run(int argc, char ** argv) {
         else if (a == "--threshold")  threshold    = (float) std::atof(argv[i + 1]);
         else { std::fprintf(stderr, "unknown arg: %s\n", a.c_str()); return 2; }
     }
-    if (model_path.empty() || tokens_path.empty()) {
-        std::fprintf(stderr,
-            "usage: pf-cli --info <model.gguf>\n"
-            "       pf-cli --classify <model.gguf> <threshold> [cpu|gpu|cuda|vulkan|cuda:N] < text.txt\n"
-            "       pf-cli --redact   <model.gguf> <threshold> [cpu|gpu|cuda|vulkan|cuda:N] < text.txt\n"
-            "       pf-cli --model <model.gguf> --tokens <tokens.i32> [--device cpu|gpu|cuda|vulkan|cuda:N]\n"
-            "              [--threads N] [--window N] [--dump-taps DIR] [--logits-out FILE]\n"
-            "              [--offsets <offsets.i32> --text <text.txt> [--threshold F]]\n");
-        return 2;
-    }
+    if (model_path.empty() || tokens_path.empty()) return usage();
 
     std::vector<int32_t> ids;
     if (!read_i32(tokens_path, ids)) {

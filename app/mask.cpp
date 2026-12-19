@@ -36,8 +36,14 @@ static const char * redaction_for_label(std::string_view raw) {
 
 using pf::cli::detection;
 
+float options::minimum_threshold() const {
+    float minimum = threshold;
+    for (const auto & entry : overrides) minimum = std::min(minimum, entry.second);
+    return minimum;
+}
+
 std::string redact(const std::string & text, const std::vector<detection> & hits,
-                          bool labels, const std::string & replacement) {
+                   const options & opts) {
     std::string out;
     size_t cursor = 0;
     for (const auto & e : hits) {
@@ -45,8 +51,8 @@ std::string redact(const std::string & text, const std::vector<detection> & hits
         const size_t end = (size_t) e.end;
         if (end <= cursor) continue;
         if (start > cursor) out.append(text, cursor, start - cursor);
-        if (labels) out += redaction_for_label(e.label);
-        else out += replacement;
+        if (opts.labels) out += redaction_for_label(e.label);
+        else out += opts.replacement;
         cursor = end;
     }
     out.append(text, cursor);
@@ -54,18 +60,18 @@ std::string redact(const std::string & text, const std::vector<detection> & hits
 }
 
 std::vector<detection> detections(const std::string & text, std::vector<pf_entity> & ents,
-                                  const thresholds & overrides, float threshold, bool structured) {
-    if (!overrides.empty()) {
+                                  const options & opts) {
+    if (!opts.overrides.empty()) {
         ents.erase(std::remove_if(ents.begin(), ents.end(), [&](const pf_entity & e) {
-            const auto it = overrides.find(pf::normalized_label(e.label));
-            return e.score < (it == overrides.end() ? threshold : it->second);
+            const auto it = opts.overrides.find(pf::normalized_label(e.label));
+            return e.score < (it == opts.overrides.end() ? opts.threshold : it->second);
         }), ents.end());
     }
     pf::finalize_spans(text, ents);
     std::vector<detection> hits;
     hits.reserve(ents.size());
     for (const auto & e : ents) hits.push_back({e, false});
-    if (structured) pf::cli::add_structured(text, hits);
+    if (!opts.model_only) pf::cli::add_structured(text, hits);
 
     return hits;
 }
@@ -102,31 +108,42 @@ static std::string save_new(const fs::path & path, const std::string & data) {
     return {};
 }
 
-std::string mask_file(const fs::path & input, const fs::path & weights) try {
+std::string read_text_file(const fs::path & input, std::string & text, bool & bom) {
     auto ext = input.extension().u8string();
     for (char & c : ext) if (c >= 'A' && c <= 'Z') c += 'a' - 'A';
     if (ext != ".txt") return "Select a UTF-8 .txt file.";
-    const auto output = output_path(input);
-    if (fs::exists(output)) return "Output file already exists.";
-    if (!fs::is_regular_file(input)) return "Cannot open the input file.";
+    std::error_code ec;
+    if (!fs::is_regular_file(input, ec)) return "Cannot open the input file.";
     std::ifstream in(input, std::ios::binary | std::ios::ate);
     const auto size = in.tellg();
     if (size < 0 || size > INT32_MAX) return "Invalid input file size.";
-    std::string text(static_cast<size_t>(size), '\0');
+    text.resize(static_cast<size_t>(size));
     if (!in.seekg(0).read(text.data(), size)) return "Cannot read the input file.";
-    const bool bom = text.compare(0, 3, "\xef\xbb\xbf") == 0;
+    bom = text.compare(0, 3, "\xef\xbb\xbf") == 0;
     if (bom) text.erase(0, 3);
     if (text.empty() || !is_utf8_text(text)) return "Select a nonempty UTF-8 text file.";
+    return {};
+}
+
+std::string mask_file(const fs::path & input, const fs::path & weights, const options & opts) try {
+    const auto output = output_path(input);
+    if (fs::exists(output)) return "Output file already exists.";
+    std::string text;
+    bool bom = false;
+    const auto error = read_text_file(input, text, bom);
+    if (!error.empty()) return error;
     if (!fs::is_regular_file(weights))
         return std::string("Model missing. Save the recommended Q8 next to the executable.\n") + download;
 
-    std::unique_ptr<pf_ctx, decltype(&pf_free)> ctx(pf_load(weights.u8string().c_str(), "cpu", 0), pf_free);
+    std::unique_ptr<pf_ctx, decltype(&pf_free)> ctx(
+        pf_load(weights.u8string().c_str(), opts.device.c_str(), opts.threads), pf_free);
     if (!ctx || pf_last_error(ctx.get())) return "Could not load the GGUF model.";
+    pf_set_window(ctx.get(), opts.window);
     std::vector<pf_entity> ents;
-    if (classify_candidates(ctx.get(), text.data(), text.size(), 0.5f, ents) != 0)
+    if (classify_candidates(ctx.get(), text.data(), text.size(), opts.minimum_threshold(), ents) != 0)
         return "Masking failed.";
-    auto hits = detections(text, ents, {{"private_address", 0.85f}}, 0.5f, true);
-    auto result = redact(text, hits, false, "***");
+    auto hits = detections(text, ents, opts);
+    auto result = redact(text, hits, opts);
     if (bom) result.insert(0, "\xef\xbb\xbf");
     return save_new(output, result);
 } catch (const std::exception &) {

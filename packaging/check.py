@@ -75,13 +75,17 @@ def check_sample(folder, cli):
     subprocess.run(cmd, check=True)
     output = sample.with_suffix(".masked.txt")
     result = output.read_bytes()
+    assert subprocess.check_output([cli, "redact", sample]) == result
+    assert b"arch" in subprocess.check_output([cli, "info"])
+    hits = json.loads(subprocess.check_output([cli, "classify", sample, "--model", folder / Q8["file"]]))
+    assert hits and all(original[h["start"]:h["end"]].decode("utf-8") == h["text"] for h in hits)
     assert b"***" in result and "次回の引継ぎ" in result.decode("utf-8")
     for contact in (b"hanako.sato@example.com", b"090-5555-0147", b"aya.nakamura@example.jp"):
         assert contact in original and contact not in result, contact
     assert sample.read_bytes() == original
     assert subprocess.run(cmd).returncode == 1
     assert output.read_bytes() == result
-    print("::notice::Verified Q8 masking and no-overwrite behavior for sample.txt.", flush=True)
+    print("::notice::Verified mask, redact, classify, info and no-overwrite behavior.", flush=True)
 
 
 def check(folder, with_model):

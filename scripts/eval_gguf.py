@@ -8,7 +8,7 @@ import subprocess
 import sys
 import time
 
-from evaluation.eval_spans import character_mask, load, report, score, prf1, mask_metrics, report_mask
+from evaluation.eval_spans import character_mask, dataset_splits, load, report, score, prf1, mask_metrics, report_mask
 from evaluation.labels import CATEGORY_MAP, OUR_LABELS
 
 
@@ -33,19 +33,11 @@ def convert(text: str, entities: list) -> dict:
     return dict(text=text, spans=spans)
 
 
-def run_cli(cmd, gold, single=False):
+def run_cli(cmd, gold):
     # Only send input text, never annotations. Keep raw CLI results in memory.
-    def run(data):
-        return subprocess.run(cmd, input=data.encode("utf-8"), stdout=subprocess.PIPE,
-                              check=True).stdout.decode("utf-8")
-
-    if single:
-        # Legacy pf-cli wrote literal tabs and newlines in entity text. Keep
-        # validating every decoded substring against the original byte range.
-        results = [json.loads(run(row["text"] + "\n"), strict=False) for row in gold]
-    else:
-        payload = "".join(json.dumps({"text": r["text"]}, ensure_ascii=False) + "\n" for r in gold)
-        results = [json.loads(line) for line in run(payload).split("\n") if line]
+    payload = "".join(json.dumps({"text": r["text"]}, ensure_ascii=False) + "\n" for r in gold)
+    output = subprocess.run(cmd, input=payload.encode("utf-8"), stdout=subprocess.PIPE, check=True).stdout
+    results = [json.loads(line) for line in output.split(b"\n") if line]
     if len(results) != len(gold):
         raise ValueError("CLI returned a different number of records")
     return [convert(row["text"], entities) for row, entities in zip(gold, results)]
@@ -102,36 +94,37 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--model", required=True)
     ap.add_argument("--cli", default="build/release/pf-cli")
-    ap.add_argument("--gold", default="datasets/benchmark/eval2.jsonl", type=Path)
+    ap.add_argument("--gold", type=Path, help="annotated JSONL (default: development split)")
     ap.add_argument("--device", default="cpu")
-    ap.add_argument("--threshold", type=float, default=0.5)
+    ap.add_argument("--threshold", type=float, help="set one threshold across labels")
     ap.add_argument("--label-threshold", action="append", default=[])
-    ap.add_argument("--structured", action="store_true")
+    ap.add_argument("--model-only", action="store_true", help="disable the application rules and address override")
     ap.add_argument("--window", help="token limit or auto")
     ap.add_argument("--threads", type=int)
     ap.add_argument("--batch-tokens", type=int, help="pack short JSONL records (1-1024)")
-    ap.add_argument("--single", action="store_true", help="launch per document for older CLIs")
     ap.add_argument("--out", type=Path, help="optional prediction JSONL containing unredacted input")
     ap.add_argument("--tune", action="store_true", help="suggest per-label thresholds on development data")
     args = ap.parse_args()
-    if args.batch_tokens is not None and (args.single or not 1 <= args.batch_tokens <= 1024):
+    if args.gold is None:
+        args.gold = dataset_splits()[1]["development"]
+    if args.batch_tokens is not None and not 1 <= args.batch_tokens <= 1024:
         ap.error("--batch-tokens requires JSONL and a budget of 1-1024")
-    if not math.isfinite(args.threshold) or not 0 <= args.threshold <= 1:
+    if args.threshold is not None and (not math.isfinite(args.threshold) or not 0 <= args.threshold <= 1):
         ap.error("threshold must be in [0,1]")
-    if args.tune and (args.gold.resolve().stem.startswith("challenge") or args.structured or args.label_threshold):
-        ap.error("tune only on development data, without rules or per-label overrides")
+    if args.gold.resolve().stem == "holdout" and (args.tune or args.out):
+        ap.error("holdout is for aggregate evaluation only")
+    if args.tune and args.label_threshold:
+        ap.error("tune without per-label overrides")
     if args.out and args.out.resolve() == args.gold.resolve():
         ap.error("output would overwrite the gold file")
     gold = load(args.gold)
     if not gold:
         ap.error("empty evaluation data")
-    cmd = [args.cli, "classify", args.model, "--device", args.device]
-    if not args.single:
-        cmd.append("--jsonl")
+    cmd = [args.cli, "classify", "--model", args.model, "--device", args.device, "--jsonl"]
     if args.batch_tokens:
         cmd.extend(["--batch-tokens", str(args.batch_tokens)])
-    if args.structured:
-        cmd.append("--structured")
+    if args.model_only or args.tune:
+        cmd.append("--model-only")
     if args.window:
         cmd.extend(["--window", args.window])
     if args.threads is not None:
@@ -140,26 +133,27 @@ def main():
         cmd.extend(["--label-threshold", spec])
 
     start = time.monotonic()
-    base_cmd = cmd + ["--threshold", str(args.threshold)]
-    pred = run_cli(base_cmd, gold, args.single)
+    base_cmd = cmd + (["--threshold", str(args.threshold)] if args.threshold is not None else [])
+    pred = run_cli(base_cmd, gold)
     elapsed = time.monotonic() - start
     print(f"{len(gold)} documents in {elapsed:.3f}s including startup and JSON ({len(gold)/elapsed:.2f} docs/s)",
           file=sys.stderr)
     if args.tune:
-        print("Baseline (original global threshold)")
+        print("Model-only baseline (original global threshold)")
     report(score(gold, pred))
     report_mask(mask_metrics(gold, pred))
     if args.tune:
-        raw = run_cli(cmd + ["--threshold", "0"], gold, args.single) if args.threshold else pred
-        changes = suggest(gold, raw, args.threshold, pred)
+        cutoff = args.threshold if args.threshold is not None else 0.5
+        raw = run_cli(cmd + ["--threshold", "0"], gold) if cutoff else pred
+        changes = suggest(gold, raw, cutoff, pred)
         flags = [arg for k, v in changes.items() for arg in ["--label-threshold", f"{k}={v:g}"]]
         # Filtering before name joining can change the output boundaries.
         # Verify the combined settings in the actual CLI before recommending them.
         if flags:
-            trial = run_cli(base_cmd + flags, gold, args.single)
+            trial = run_cli(base_cmd + flags, gold)
             if preserves_coverage(gold, pred, trial) and micro_f1(gold, trial) >= micro_f1(gold, pred):
                 print("\nVerified development-set suggestion")
-                print(" ".join(flags))
+                print(" ".join(["--model-only", *flags]))
                 report(score(gold, trial))
                 report_mask(mask_metrics(gold, trial))
             else:

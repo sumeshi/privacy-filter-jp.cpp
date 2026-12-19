@@ -10,11 +10,22 @@ care whether they came from pf-cli, an HF Transformers pipeline, or anything
 else. Run your model over the gold file's "text" values, write the result in
 the same span format, then compare:
 
-    python scripts/evaluation/eval_spans.py --gold gold.jsonl --pred pred.jsonl
+    uv run scripts/evaluation/eval_spans.py --gold gold.jsonl --pred pred.jsonl
 """
 import argparse
 import json
+from pathlib import Path
 import sys
+
+
+def dataset_splits(root=Path(__file__).resolve().parents[2] / "datasets"):
+    """Resolve the training shards and named evaluation sets from the dataset checkout."""
+    manifest = root / "manifest.json"
+    if not manifest.is_file():
+        raise SystemExit("Initialize the dataset with git submodule update --init datasets")
+    splits = json.loads(manifest.read_text(encoding="utf-8"))["splits"]
+    train = [root / path for path in splits.pop("train")]
+    return train, {name: root / path for name, path in splits.items()}
 
 
 def load(path: str) -> list[dict]:

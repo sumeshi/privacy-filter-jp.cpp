@@ -54,12 +54,9 @@ class WorkflowTests(unittest.TestCase):
                               complete=1, positive_docs=1, safe_docs=0))
 
     @patch("eval_gguf.subprocess.run")
-    def test_literal_newline_only_in_legacy_output(self, run):
+    def test_invalid_jsonl_rejected(self, run):
         run.return_value.stdout = b'[{"entity_group":"EMAIL","start":0,"end":3,"score":1,"text":"a\nb"}]'
         rows = [row("a\nb", (0, 3))]
-        self.assertEqual(run_cli(["pf-cli"], rows, single=True)[0]["spans"][0]["end"], 3)
-        with self.assertRaises(ValueError):
-            run_cli(["pf-cli"], [row("abc")], single=True)
         with self.assertRaises(json.JSONDecodeError):
             run_cli(["pf-cli"], rows)
 

@@ -10,8 +10,8 @@ import subprocess
 import tempfile
 import time
 
-from eval_gguf import micro_f1, preserves_coverage, run_cli
-from evaluation.eval_spans import load, mask_metrics, span_set
+from eval_gguf import preserves_coverage, run_cli
+from evaluation.eval_spans import dataset_splits, load, mask_metrics, span_set
 
 ROOT = Path(__file__).resolve().parents[1]
 JP = json.loads((ROOT / "packaging/model.json").read_text(encoding="utf-8"))
@@ -47,24 +47,30 @@ def verified_q8(folder, repo, revision, filename, digest):
     return path
 
 
+def benchmark_sets(holdout):
+    _, splits = dataset_splits()
+    names = ["development", "formats"]
+    if holdout:
+        names.append("holdout")
+    return {name: load(splits[name]) for name in names}
+
+
+def summary(gold, pred):
+    m = mask_metrics(gold, pred)
+    return (f"complete documents {m['safe_docs']}/{m['positive_docs']}, "
+            f"missed characters {m['pii'] - m['covered']}/{m['pii']}, "
+            f"extra characters {m['extra']}/{m['other']}")
+
+
 def compare_models(args):
-    splits = ["eval2", "formats"]
-    if args.challenge2:
-        splits.append("challenge2")
-    sets = {s: load(ROOT / "datasets/benchmark" / (s + ".jsonl")) for s in splits}
+    sets = benchmark_sets(args.holdout)
     for name, pin in MODELS.items():
-        report(f"Checking {name} Q8")
         path = verified_q8(args.compare_models, *pin)
-        for mode, flags in [("standard", []), ("app", ["--structured", "--label-threshold", "private_address=0.85"])]:
-            cmd = [args.cli, "classify", str(path), "--jsonl", "--device", "cpu", "--threshold", "0.5", *flags]
-            results = [f"{name} {mode}"]
-            for split, gold in sets.items():
-                pred = run_cli(cmd, gold)
-                m = mask_metrics(gold, pred)
-                results.append(f"{split} F1 {micro_f1(gold, pred):.4f}, PII {m['covered']}/{m['pii']}, "
-                               f"spans {m['complete']}/{m['spans']}, docs {m['safe_docs']}/{m['positive_docs']}, "
-                               f"extra {m['extra']}/{m['other']}")
-            report(" | ".join(results))
+        cmd = [args.cli, "classify", "--model", str(path), "--jsonl", "--device", "cpu"]
+        if args.model_only:
+            cmd.append("--model-only")
+        for split, gold in sets.items():
+            report(f"{name} {split} | {summary(gold, run_cli(cmd, gold))}")
 
 
 def main():
@@ -75,7 +81,8 @@ def main():
     ap.add_argument("--cli", default="build/release/pf-cli")
     ap.add_argument("--rounds", type=int, default=3)
     ap.add_argument("--threads", type=int, default=3)
-    ap.add_argument("--challenge2", action="store_true", help="include final holdout once")
+    ap.add_argument("--holdout", action="store_true", help="include the final evaluation set")
+    ap.add_argument("--model-only", action="store_true", help="disable the application rules and address override")
     args = ap.parse_args()
     if args.rounds < 1 or args.threads < 1:
         ap.error("rounds and threads must be positive")
@@ -84,14 +91,16 @@ def main():
         if args.model or args.baseline:
             ap.error("--compare-models cannot be combined with --model or --baseline")
         return compare_models(args)
-    if not args.model or not args.baseline:
-        ap.error("provide --compare-models DIR or both --model and --baseline")
-    flags = ["classify", args.model, "--device", "cpu", "--structured", "--jsonl",
-             "--label-threshold", "private_address=0.85"]
-    commands = {"baseline": [args.baseline, *flags], "candidate": [args.cli, *flags]}
-    commands["packed"] = [args.cli, *flags, "--batch-tokens", "256"]
-    sets = {k: load(ROOT / "datasets/benchmark" / (k + ".jsonl")) for k in ("eval2", "formats")}
-    records = sets["eval2"] + sets["formats"]
+    if not args.model:
+        ap.error("provide --compare-models DIR or --model FILE")
+    flags = ["classify", "--model", args.model, "--device", "cpu", "--jsonl"]
+    if args.model_only:
+        flags.append("--model-only")
+    commands = {"default": [args.cli, *flags], "packed": [args.cli, *flags, "--batch-tokens", "256"]}
+    if args.baseline:
+        commands["baseline"] = [args.baseline, *flags]
+    sets = benchmark_sets(args.holdout)
+    records = sets["development"] + sets["formats"]
     times = {k: [] for k in commands}
     results = {}
     for cmd in commands.values():
@@ -108,28 +117,25 @@ def main():
         report(f"{name} {len(records)} docs, {args.threads} threads, median of {len(samples)} "
                f"including startup and JSON: {median(samples):.3f}s, {len(records)/median(samples):.2f} docs/s")
 
-    if args.challenge2:
-        sets["challenge2"] = load(ROOT / "datasets/benchmark/challenge2.jsonl")
+    if args.holdout:
         for name, cmd in commands.items():
-            results[name].extend(run_cli(cmd, sets["challenge2"]))
+            results[name].extend(run_cli(cmd, sets["holdout"]))
     start = 0
     lost = False
     for split, gold in sets.items():
         end = start + len(gold)
         changed = sum(span_set(a) != span_set(b)
-                      for a, b in zip(results["candidate"][start:end], results["packed"][start:end], strict=True))
-        summary = [f"{split} label/offset changes with packing {changed}/{len(gold)}"]
+                      for a, b in zip(results["default"][start:end], results["packed"][start:end], strict=True))
+        messages = [f"{split} label/offset changes with packing {changed}/{len(gold)}"]
+        reference = results.get("baseline", results["default"])[start:end]
         for name, rows in results.items():
             pred = rows[start:end]
-            m = mask_metrics(gold, pred)
-            safe = preserves_coverage(gold, results["baseline"][start:end], pred)
+            safe = preserves_coverage(gold, reference, pred)
             if name == "packed":
-                safe &= preserves_coverage(gold, results["candidate"][start:end], pred)
-            summary.append(f"{name} F1 {micro_f1(gold, pred):.4f}, PII {m['covered']}/{m['pii']}, "
-                           f"spans {m['complete']}/{m['spans']}, docs {m['safe_docs']}/{m['positive_docs']}, "
-                           f"extra {m['extra']}/{m['other']}, retained PII {safe}")
+                safe &= preserves_coverage(gold, results["default"][start:end], pred)
+            messages.append(f"{name} {summary(gold, pred)}, retained PII {safe}")
             lost |= not safe
-        report(" | ".join(summary))
+        report(" | ".join(messages))
         start = end
     if lost:
         raise SystemExit("Previously masked PII became visible.")

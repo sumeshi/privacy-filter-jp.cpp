@@ -6,8 +6,8 @@ lengths, one untimed warm-up + N timed iters per length, and prints a markdown
 table of forward ms / tok/s -- the same shape pf-bench emits for the ggml
 engine, so the two tables line up column-for-column.
 
-  python tests/performance/bench_torch.py --model <hf-dir> --device cpu
-  python tests/performance/bench_torch.py --model <hf-dir> --device cuda --dtype fp16
+  uv run --group train tests/performance/bench_torch.py --model <hf-dir> --device cpu
+  uv run --group train tests/performance/bench_torch.py --model <hf-dir> --device cuda --dtype fp16
 
 Only the model forward is timed (the comparable quantity): tokenization and
 BIOES decode are excluded on both sides. Inputs are real token ids -- a PII

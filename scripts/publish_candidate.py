@@ -13,8 +13,8 @@ import subprocess
 import sys
 import tempfile
 
-from eval_gguf import micro_f1, run_cli
-from evaluation.eval_spans import load, mask_metrics
+from eval_gguf import run_cli
+from evaluation.eval_spans import dataset_splits, load, mask_metrics
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 MODEL = json.loads((REPO_ROOT / "packaging/model.json").read_text(encoding="utf-8"))
@@ -22,7 +22,6 @@ REPO = MODEL["repo"]
 NAMES = {kind: MODEL[kind]["file"] for kind in ("f16", "q8")}
 BRANCH = "develop"
 ARCH = "openai-privacy-filter"
-OPTIONS = ["--structured", "--label-threshold", "private_address=0.85"]
 PINNED = {name: MODEL[kind]["sha256"] for kind, name in NAMES.items()}
 
 
@@ -85,17 +84,16 @@ def prepare_pair(run, temp):
     return [f16, q8]
 
 
-def evaluate(cli, files, challenge):
+def evaluate(cli, files, holdout):
+    _, splits = dataset_splits()
     rows = []
-    for split in (["eval2", "challenge2"] if challenge else ["eval2"]):
-        gold = load(REPO_ROOT / "datasets/benchmark" / (split + ".jsonl"))
+    for split in (["development", "holdout"] if holdout else ["development"]):
+        gold = load(splits[split])
         for path in files:
-            cmd = [str(cli), "classify", str(path), "--jsonl", "--device", "cpu", *OPTIONS]
-            pred = run_cli(cmd, gold)
-            m = mask_metrics(gold, pred)
-            result = (f"| {split} | {path.name} | {micro_f1(gold, pred):.3f} | "
-                      f"{m['covered']}/{m['pii']} | {m['complete']}/{m['spans']} | "
-                      f"{m['safe_docs']}/{m['positive_docs']} | {m['extra']}/{m['other']} |")
+            cmd = [str(cli), "classify", "--model", str(path), "--jsonl", "--device", "cpu"]
+            m = mask_metrics(gold, run_cli(cmd, gold))
+            result = (f"| {split.title()} | {path.name} | {m['safe_docs']}/{m['positive_docs']} | "
+                      f"{m['pii'] - m['covered']}/{m['pii']} | {m['extra']}/{m['other']} |")
             rows.append(result)
             print(result, flush=True)
     return rows
@@ -118,40 +116,37 @@ tags: [gguf, pii, ner, privacy, redaction]
 
 # Privacy Filter JP GGUF
 
-Japanese token classification for detecting personal information in forms, correspondence and support logs.
-This model fine-tunes [OpenMed Privacy Filter Multilingual](https://huggingface.co/OpenMed/privacy-filter-multilingual),
-which builds on [OpenAI Privacy Filter](https://huggingface.co/openai/privacy-filter).
+Privacy Filter JP detects personal information in Japanese forms, correspondence and support logs.
+It is a Japanese fine-tune of [OpenMed Privacy Filter Multilingual](https://huggingface.co/OpenMed/privacy-filter-multilingual),
+based on [OpenAI Privacy Filter](https://huggingface.co/openai/privacy-filter).
 
-[Privacy Filter JP Datasets](https://github.com/sumeshi/privacy-filter-jp-datasets/tree/develop) provides
-synthetic training examples for Japanese names, addresses, phone numbers, email, dates, URLs, IDs and credentials.
-The training pipeline also supports Japan Post locality names and Stockmark Japanese NER data.
+Training examples include names with honorifics, addresses with building and room numbers, and Japanese identifiers.
 
 ## Quick start
 
-Use [privacy-filter-jp.cpp](https://github.com/sumeshi/privacy-filter-jp.cpp/releases) with the Q8 file (1.64 GB).
-Q8 quantizes the mixture-of-experts weight matrices to Q8_0. The F16 file (2.82 GB) retains their original precision.
+Download [privacy-filter-jp.cpp](https://github.com/sumeshi/privacy-filter-jp.cpp/releases) and run these commands
+from the extracted directory. Q8 (1.64 GB) is the recommended model. F16 (2.82 GB) is also available.
 
 ```sh
-hf download {REPO} {q8} --revision {revision} --local-dir .
-./pf-cli mask sample.txt --model {q8}
+uvx --from huggingface-hub hf download {REPO} {q8} --revision {revision} --local-dir .
+./pf-cli mask sample.txt
 ```
 
-The output is `sample.masked.txt`. The model repository uses `main` for releases and `develop` for candidates.
+The output is `sample.masked.txt`. The repository uses `main` for releases and `develop` for candidates.
 A full Hugging Face commit ID pins a specific version.
 
 ## Japanese evaluation
 
-The CPU CLI used a threshold of 0.5 with `{" ".join(OPTIONS)}`.
-We used `eval2` for development and reserved `challenge2` for aggregate evaluation.
-Micro F1 requires an exact label and span match. Masking coverage counts annotated characters regardless of label.
+We evaluated the models on [Privacy Filter JP Datasets v1](https://github.com/sumeshi/privacy-filter-jp-datasets/tree/969269ee10bef05c9294461fd4d21420b52c6b3e/benchmark/v1)
+using the default CPU masking settings. A document counts as complete when every annotated character is masked.
+The document count excludes records with nothing to mask.
 
-| Split | File | Micro F1 | PII characters masked | Complete spans | Fully masked positive documents | Non-PII characters masked |
-| --- | --- | ---: | ---: | ---: | ---: | ---: |
+| Split | File | Complete documents | Sensitive characters missed | Other characters masked |
+| --- | --- | ---: | ---: | ---: |
 {scores}
 
-The [Q8 comparison](https://github.com/sumeshi/privacy-filter-jp.cpp/tree/develop#evaluation) includes OpenAI and
-OpenMed under identical settings. These small, fictional datasets cannot establish performance on real records.
-Some identifying text may remain visible.
+See the [Q8 comparison](https://github.com/sumeshi/privacy-filter-jp.cpp/tree/develop#evaluation) for OpenAI and OpenMed results.
+The examples are fictional. The model can miss personal information or mask unrelated text.
 
 ## SHA-256
 
@@ -172,9 +167,17 @@ def refresh_card(api, add, upload):
     head = api.model_info(REPO, revision=BRANCH, files_metadata=True)
     verify_weights(head, PINNED)
     original = Path(api.hf_hub_download(REPO, "README.md", revision=head.sha)).read_bytes()
-    rows = [line for line in original.decode("utf-8").splitlines()
-            if line.startswith(("| eval2 | ", "| formats | ", "| challenge2 | "))]
-    if not all(any(line.startswith(f"| eval2 | {name} | ") for line in rows) for name in PINNED):
+    rows = []
+    for line in original.decode("utf-8").splitlines():
+        if line.startswith(("| Development | ", "| Formats | ", "| Holdout | ")):
+            rows.append(line)
+        elif line.startswith(("| eval2 | ", "| challenge2 | ", "| formats | ")):
+            # Import the published counts for these exact weights without rerunning the holdout.
+            split, name, _, coverage, _, complete, extra = (s.strip() for s in line.strip("|").split("|"))
+            title = {"eval2": "Development", "challenge2": "Holdout", "formats": "Formats"}[split]
+            covered, total = map(int, coverage.split("/"))
+            rows.append(f"| {title} | {name} | {complete} | {total - covered}/{total} | {extra} |")
+    if not all(any(line.startswith(f"| Development | {name} | ") for line in rows) for name in PINNED):
         raise ValueError("Missing published evaluation for the pinned GGUFs")
     card = model_card(PINNED, rows)
     if not upload:
@@ -211,13 +214,13 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("run", type=Path, nargs="?", help="local train_jp run directory")
     ap.add_argument("--cli", type=Path, default=REPO_ROOT / "build/release/pf-cli")
-    ap.add_argument("--challenge2", action="store_true", help="include aggregate final holdout scores")
+    ap.add_argument("--holdout", action="store_true", help="include aggregate final holdout scores")
     ap.add_argument("--card-only", action="store_true", help="refresh README.md using the published scores")
     ap.add_argument("--upload", action="store_true", help="commit to Hugging Face develop")
     args = ap.parse_args()
     if args.card_only:
-        if args.run or args.challenge2:
-            ap.error("--card-only uses published scores and cannot take a run or --challenge2")
+        if args.run or args.holdout:
+            ap.error("--card-only uses published scores and cannot take a run or --holdout")
     else:
         if not args.run:
             ap.error("provide a local run directory or --card-only")
@@ -230,7 +233,7 @@ def main():
         os.environ.setdefault("HF_HUB_DISABLE_XET", "1")
         from huggingface_hub import HfApi, CommitOperationAdd, constants, get_token
         if args.upload and not get_token():
-            ap.error("run 'uv run hf auth login' locally with write access to " + REPO)
+            ap.error("run 'uv run --group hub hf auth login' locally with write access to " + REPO)
     if args.card_only:
         return refresh_card(HfApi(token=args.upload), CommitOperationAdd, args.upload)
     with tempfile.TemporaryDirectory(dir=args.run) as temp:
@@ -239,7 +242,7 @@ def main():
         print(f"Target: {REPO} ({BRANCH})")
         for name, digest in digests.items():
             print(f"{digest}  {name}")
-        results = evaluate(args.cli.resolve(), files, args.challenge2)
+        results = evaluate(args.cli.resolve(), files, args.holdout)
         card = model_card(digests, results)
         if args.upload:
             if constants.HF_HUB_DISABLE_XET:
