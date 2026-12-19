@@ -28,8 +28,8 @@ if (WIN32)
 endif()
 
 configure_file(packaging/START.txt.in generated/START.txt @ONLY)
-install(FILES "${CMAKE_CURRENT_BINARY_DIR}/generated/START.txt" packaging/sample.txt
-    packaging/model.json DESTINATION . COMPONENT app)
+install(FILES "${CMAKE_CURRENT_BINARY_DIR}/generated/START.txt" packaging/model.json
+    packaging/sample.txt packaging/scan_doc_ja.txt DESTINATION . COMPONENT app)
 install(FILES LICENSE DESTINATION licenses COMPONENT app)
 install(FILES ggml/LICENSE DESTINATION licenses RENAME ggml.txt COMPONENT app)
 install(FILES third_party/json11/LICENSE.txt DESTINATION licenses RENAME json11.txt COMPONENT app)

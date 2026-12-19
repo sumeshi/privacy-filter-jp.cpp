@@ -46,6 +46,17 @@ cat sample.masked.txt
 別の場所にあるモデルは `./pf-cli mask input.txt --model /path/to/model.gguf` で指定できます。
 Windows のコマンド版も `.\pf-cli.exe mask sample.txt` で動きます。
 
+## サンプル文書で試す
+
+どちらも実行ファイルと同じフォルダーにあります。以前の配布物を使っている場合は、下のリンク先で **Download raw file** を選んで保存できます。
+
+| 入力 | 試せる内容 | 出力 |
+|---|---|---|
+| [sample.txt](packaging/sample.txt) | メールアドレス 1 件を含む短文 | `sample.masked.txt` |
+| [scan_doc_ja.txt](packaging/scan_doc_ja.txt) | 配送先変更・請求・問い合わせ履歴・ログを含む架空の業務文書（約 4,000 字） | `scan_doc_ja.masked.txt` |
+
+長文では、同じ氏名や電話番号が繰り返し登場する箇所と、ログ内の認証情報を原稿と見比べてみてください。
+
 ## もっと詳しく
 
 - [コマンドの使い方](docs/cli.md) — パイプ、ラベル置換、JSONL の一括処理、検出位置の取得

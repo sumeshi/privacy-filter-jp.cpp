@@ -11,6 +11,10 @@ import time
 PIN = json.loads(Path(__file__).with_name("model.json").read_text(encoding="utf-8"))
 Q8 = PIN["q8"]
 URL = f"https://huggingface.co/{PIN['repo']}/resolve/{PIN['revision']}/{Q8['file']}"
+SAMPLES = {
+    "sample.txt": (b"taro@example.test",),
+    "scan_doc_ja.txt": (b"hanako.sato@example.com", b"090-5555-0147"),
+}
 
 
 def download(path):
@@ -57,6 +61,25 @@ def check_window(exe, version):
                 proc.terminate()
 
 
+def check_samples(folder, cli):
+    for name, contacts in SAMPLES.items():
+        sample = folder / name
+        original = sample.read_bytes()
+        cmd = [cli, "mask", sample]
+        subprocess.run(cmd, check=True)
+        output = sample.with_suffix(".masked.txt")
+        result = output.read_bytes()
+        assert b"***" in result, name
+        if name == "scan_doc_ja.txt":
+            assert "■ 追加の長文メモ" in result.decode("utf-8"), name
+        for contact in contacts:
+            assert contact in original and contact not in result, name
+        assert sample.read_bytes() == original
+        assert subprocess.run(cmd).returncode == 1
+        assert output.read_bytes() == result
+        print(f"::notice::Verified Q8 masking and no-overwrite behavior for {name}.", flush=True)
+
+
 def check(folder, with_model):
     folder = folder.resolve()
     cli = folder / ("pf-cli.exe" if os.name == "nt" else "pf-cli")
@@ -64,6 +87,9 @@ def check(folder, with_model):
     assert not list(folder.rglob("*.gguf"))
     assert (folder / "lib").is_dir() and list((folder / "lib").glob("*ggml-cpu-*"))
     assert all((folder / "licenses" / name).is_file() for name in ("LICENSE", "json11.txt", "ggml.txt"))
+    for name in SAMPLES:
+        assert (folder / name).read_bytes() == Path(__file__).with_name(name).read_bytes(), name
+        assert not (folder / name).with_suffix(".masked.txt").exists()
     info = subprocess.check_output([cli, "--version"], encoding="utf-8")
     print(info, flush=True)
     assert URL in info and URL in (folder / "START.txt").read_text(encoding="utf-8")
@@ -76,16 +102,7 @@ def check(folder, with_model):
     download(weights)
     if os.name == "nt":
         check_window(folder / "privacy-filter-jp.exe", info.splitlines()[0].split()[-1])
-    sample = folder / "sample.txt"
-    original = sample.read_bytes()
-    cmd = [cli, "mask", sample]
-    subprocess.run(cmd, check=True)
-    result = sample.with_suffix(".masked.txt").read_bytes()
-    assert b"***" in result and b"taro@example.test" not in result
-    assert sample.read_bytes() == original
-    assert subprocess.run(cmd).returncode == 1
-    assert sample.with_suffix(".masked.txt").read_bytes() == result
-    print("::notice::Verified Q8, sample redaction and no-overwrite behavior.", flush=True)
+    check_samples(folder, cli)
 
 
 if __name__ == "__main__":
