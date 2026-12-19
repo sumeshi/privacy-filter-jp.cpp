@@ -59,7 +59,7 @@ class PublicationTests(unittest.TestCase):
     def test_requantization_and_legacy_header(self):
         import gguf
         import numpy as np
-        from requant_q8 import EXPERT_WEIGHTS
+        from training.requant_q8 import EXPERT_WEIGHTS
 
         with tempfile.TemporaryDirectory() as directory:
             run = Path(directory)
@@ -76,7 +76,7 @@ class PublicationTests(unittest.TestCase):
             w.write_kv_data_to_file()
             w.write_tensors_to_file()
             w.close()
-            cmd = [sys.executable, str(candidate.REPO_ROOT / "scripts/requant_q8.py"),
+            cmd = [sys.executable, str(candidate.REPO_ROOT / "scripts/training/requant_q8.py"),
                    "--in", str(f16), "--out", str(q8)]
             subprocess.run(cmd, check=True)
             self.assertEqual(candidate.prepare_pair(run, temp), [f16, q8])

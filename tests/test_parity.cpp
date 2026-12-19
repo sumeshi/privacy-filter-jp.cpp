@@ -7,7 +7,7 @@
 //   f16 GGUF ($PF_GGUF_NAME, default pf-rope2-f16.gguf):
 //     vs logits_stock.f32 (stock f32-rotary reference): argmax 100%,
 //     per-row cosine >= 0.999
-// The per-tap layer-by-layer harness is scripts/compare_taps.py against a
+// The per-tap layer-by-layer harness is tests/reference/compare_taps.py against a
 // pf-cli --dump-taps run; this test gates the end results.
 #include "model.h"
 
@@ -142,7 +142,7 @@ int main() {
     // path). Once PF_GGUF_DIR/PF_FIXTURES are set the operator IS asking for
     // parity, so every asset is a hard requirement -- a missing one fails loudly
     // rather than silently skipping the gate. CI regenerates them all on every
-    // run (scripts/hf_dump.py + scripts/convert.py), so a missing file is a real
+    // run (tests/reference/hf_dump.py + scripts/training/convert.py), so a missing file is a real
     // error, not a reason to skip.
     auto require_asset = [](const std::string & path, const char * what) {
         if (FILE * f = std::fopen(path.c_str(), "rb")) { std::fclose(f); return; }
@@ -152,9 +152,9 @@ int main() {
     const char * f16_name = std::getenv("PF_GGUF_NAME");
     const std::string f16 = std::string(gguf_dir) + "/" + (f16_name ? f16_name : "pf-rope2-f16.gguf");
     const std::string f32 = std::string(gguf_dir) + "/pf-f32.gguf";
-    require_asset(std::string(fixtures) + "/short-en/tokens.i32", "fixtures (scripts/hf_dump.py)");
-    require_asset(f16, "f16 GGUF (scripts/convert.py)");
-    require_asset(f32, "f32 GGUF (scripts/convert.py --outtype f32)");
+    require_asset(std::string(fixtures) + "/short-en/tokens.i32", "fixtures (tests/reference/hf_dump.py)");
+    require_asset(f16, "f16 GGUF (scripts/training/convert.py)");
+    require_asset(f32, "f32 GGUF (scripts/training/convert.py --outtype f32)");
     if (failures) return 1;
 
     // f32 GGUF: tight per-row gates vs the exact-rotation reference

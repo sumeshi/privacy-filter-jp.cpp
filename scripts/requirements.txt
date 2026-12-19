@@ -1,5 +1,6 @@
-# Reference environment for fixture generation (hf_dump.py), tokenizer
-# differential tests (hf_tok_diff.py), and HF->GGUF conversion (convert.py).
+# Development only. The packaged app and CLI need no Python.
+# Install with uv pip install --torch-backend=auto -r scripts/requirements.txt
+huggingface_hub>=1.0
 # The openai_privacy_filter model type needs transformers >= 5.6.
 transformers==5.9.0
 tokenizers==0.22.2

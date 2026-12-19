@@ -1,0 +1,12 @@
+{
+  "repo": "sumeshi/privacy-filter-jp-GGUF",
+  "revision": "f98bcea385221dfb8ce3019a5afb5a88f5e75dce",
+  "q8": {
+    "file": "privacy-filter-jp-q8.gguf",
+    "sha256": "9806d1b82fad450ea4579c9c82a7aee2a5877a017d40fc9cba007cf072c80c22"
+  },
+  "f16": {
+    "file": "privacy-filter-jp-f16.gguf",
+    "sha256": "848f4ea583fbfb49ac390995d28344e6040adc50bba97813bd304d8b49a15406"
+  }
+}

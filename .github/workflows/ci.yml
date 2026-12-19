@@ -1,4 +1,4 @@
-name: ci
+name: Tests
 
 on:
   push:
@@ -14,6 +14,9 @@ on:
         description: Include aggregate challenge2 scores for a frozen candidate
         type: boolean
         default: false
+
+permissions:
+  contents: read
 
 # A new push to a branch cancels its still-running CI for the previous commit.
 concurrency:
@@ -35,7 +38,7 @@ jobs:
           persist-credentials: false
       - uses: actions/checkout@v4
         with:
-          ref: 7efb1ed1ac7a001e7e37b07641c640b774fd3940
+          ref: e6c0100d2fb6e1d9061740b1121c49e82ac9a319
           path: baseline
           submodules: recursive
           persist-credentials: false
@@ -48,88 +51,36 @@ jobs:
         env:
           HOLDOUT: ${{ inputs.holdout || contains(github.event.head_commit.message, '[holdout]') }}
         run: |
-          curl -fsSL --retry 3 -o "$RUNNER_TEMP/q8.gguf" \
-            https://huggingface.co/sumeshi/privacy-filter-jp-GGUF/resolve/78475438e390e339d3f019b8295dd0870943d34f/privacy-filter-jp-q8.gguf
-          echo "8d601be998a0351869aa7b4357150969e6d8a138c26c643d5179f2db71655067  $RUNNER_TEMP/q8.gguf" | sha256sum -c -
+          python3 packaging/check.py --model-only "$RUNNER_TEMP/q8.gguf"
           opts=()
           if [[ "$HOLDOUT" == true ]]; then opts+=(--challenge2); fi
           python3 scripts/bench_candidate.py --model "$RUNNER_TEMP/q8.gguf" \
             --baseline baseline/build/release/pf-cli "${opts[@]}"
 
-  # No model assets — build matrix, fast tests, generated-file checks.
+  # The Packages workflow also runs CTest with Linux GCC and Windows MSVC.
   fast:
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          # gcc-release builds the shipped CPU config: every ggml-cpu ISA variant
-          # (GGML_CPU_ALL_VARIANTS), runtime-dispatched -- so released binaries get
-          # AVX-512 without -march=native (which Nix strips and which mis-targets
-          # cross-host builds).
-          - { name: gcc-release, preset: release-portable, cc: gcc, cxx: g++ }
-          - { name: clang-debug-san, preset: debug, cc: clang, cxx: clang++ }
-    name: ${{ matrix.name }}
+    name: Sanitizers and training tools
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
         with:
           submodules: recursive
+          persist-credentials: false
       - uses: actions/setup-python@v5
         with:
-          # unicodedata is bundled with CPython and its UCD version is fixed per
-          # minor release; the generated table is only reproducible on a matching
-          # version. 3.13 -> UCD 15.1.0, matching src/unicode_data.inc (the runner
-          # default python3 is 3.12 -> UCD 15.0.0, which regenerates differently).
           python-version: '3.13'
-      - name: configure
-        run: cmake --preset ${{ matrix.preset }} -DGGML_NATIVE=OFF
-        env: { CC: '${{ matrix.cc }}', CXX: '${{ matrix.cxx }}' }
-      - name: build
-        # -j4 (not unbounded -j): release-portable compiles 14 ggml-cpu ISA
-        # variants; uncapped parallelism OOMs the 16 GB runner.
-        shell: bash
+      - name: Build and test with sanitizers
+        env: { CC: clang, CXX: clang++ }
         run: |
-          log="$RUNNER_TEMP/build.log"
-          if ! cmake --build --preset ${{ matrix.preset }} -j4 2>&1 | tee "$log"; then
-            # Surface compiler and linker errors directly on the check.
-            grep -m 8 -E 'error:|undefined reference|Killed|Error [1-9]' "$log" |
-              sed 's/^/::error::/' || true
-            exit 1
-          fi
-      - name: test (model-independent)
-        run: ctest --preset ${{ matrix.preset }} -LE model
-      - name: training data and evaluation tests
+          cmake --preset debug -DGGML_NATIVE=OFF
+          cmake --build --preset debug -j4
+          ctest --preset debug -LE model --no-tests=error
+      - name: Check Python tools and benchmark data
         run: |
           python3 -m unittest discover -s tests
           python3 -m unittest discover -s datasets/jp-data/tests
           python3 datasets/jp-data/scripts/validate_jsonl.py --strict-duplicates datasets/jp-data/generated/*.jsonl --against datasets/benchmark/*.jsonl
-      - name: unicode table regen check
+      - name: Rebuild tokenizer table with CPython 3.13 (Unicode 15.1)
         run: |
-          python3 scripts/gen_unicode.py > /tmp/unicode_data.inc
-          diff -u src/unicode_data.inc /tmp/unicode_data.inc
-      - name: assert SIMD compiled in (guard the SSE-only trap)
-        if: matrix.name == 'gcc-release'
-        # The AVX-512 ISA variant must actually contain AVX-512 -- catches a
-        # silent regression to a SIMD-less build (e.g. a stripped -march).
-        run: |
-          so=build/release-portable/bin/libggml-cpu-skylakex.so
-          n=$(objdump -d "$so" | grep -c '%zmm')
-          echo "skylakex %zmm instructions: $n"
-          test "$n" -gt 0
-
-  # MSVC build keeps the Windows release path green (release.yml ships
-  # pf-cli.exe from the same preset). VS is multi-config, so --config/-C
-  # Release is passed explicitly instead of relying on CMAKE_BUILD_TYPE.
-  windows:
-    name: windows-msvc-release
-    runs-on: windows-latest
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          submodules: recursive
-      - name: configure
-        run: cmake --preset release-portable -DGGML_NATIVE=OFF
-      - name: build
-        run: cmake --build build/release-portable --config Release --parallel 4
-      - name: test (model-independent)
-        run: ctest --test-dir build/release-portable -C Release -LE model --output-on-failure
+          python3 src/gen_unicode.py > "$RUNNER_TEMP/unicode_data.inc"
+          diff -u src/unicode_data.inc "$RUNNER_TEMP/unicode_data.inc"

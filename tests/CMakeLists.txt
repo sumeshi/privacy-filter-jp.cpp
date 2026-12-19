@@ -21,5 +21,5 @@ set_tests_properties(test_parity test_window_stitch test_tokenizer
 set_tests_properties(test_loader test_parity test_window_stitch PROPERTIES LABELS "model")
 
 pf_add_test(test_postprocess)
-target_sources(test_postprocess PRIVATE ../tools/structured.cpp)
-target_include_directories(test_postprocess PRIVATE ../tools)
+target_sources(test_postprocess PRIVATE ../app/structured.cpp)
+target_include_directories(test_postprocess PRIVATE ../app)

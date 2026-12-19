@@ -12,6 +12,32 @@ GGUF = os.getenv("PF_TEST_GGUF")
 
 @unittest.skipUnless(GGUF, "set PF_TEST_GGUF to run the CLI integration tests")
 class CliTests(unittest.TestCase):
+    def test_mask_file(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "お客様 控え.TXT"
+            output = path.with_suffix(".masked.txt")
+            raw = "宛先：taro@example.test\r\n".encode("utf-8-sig")
+            path.write_bytes(raw)
+            cmd = [CLI, "mask", str(path), "--model", GGUF]
+            result = subprocess.run(cmd, check=True, capture_output=True)
+            self.assertNotIn(b"taro@", result.stdout + result.stderr)
+            self.assertEqual(path.read_bytes(), raw)
+            self.assertEqual(output.read_bytes(), "宛先：***\r\n".encode("utf-8-sig"))
+            output.write_bytes(b"keep")
+            self.assertEqual(subprocess.run(cmd, capture_output=True).returncode, 1)
+            self.assertEqual(output.read_bytes(), b"keep")
+
+    def test_mask_rejects_binary_and_wrong_extension(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            for name, data in [("bad.txt", b"private\xff"), ("data.txt", b"a\0b"),
+                               ("blank.txt", b""), ("file.pdf", b"private")]:
+                path = Path(tmp) / name
+                path.write_bytes(data)
+                result = subprocess.run([CLI, "mask", str(path), "--model", GGUF], capture_output=True)
+                self.assertEqual(result.returncode, 1)
+                self.assertFalse(path.with_suffix(".masked.txt").exists())
+                self.assertNotIn(b"private", result.stdout + result.stderr)
+
     def test_mapped_and_buffered_loads(self):
         cmd = [CLI, "classify", GGUF, "--jsonl", "--threshold", "0"]
         text = '{"text":"電話：080-0000-0419"}\n{"text":"テスト 様"}\n'

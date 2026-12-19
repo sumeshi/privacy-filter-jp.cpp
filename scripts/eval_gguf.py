@@ -8,8 +8,8 @@ import subprocess
 import sys
 import time
 
-from eval_spans import character_mask, load, report, score, prf1, mask_metrics, report_mask
-from labels import CATEGORY_MAP, OUR_LABELS
+from evaluation.eval_spans import character_mask, load, report, score, prf1, mask_metrics, report_mask
+from evaluation.labels import CATEGORY_MAP, OUR_LABELS
 
 
 def convert(text: str, entities: list) -> dict:

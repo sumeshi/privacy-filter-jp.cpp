@@ -6,6 +6,7 @@ Uploads use HTTP (LFS) by default. Set HF_HUB_DISABLE_XET=0 to opt into Xet.
 """
 import argparse
 import hashlib
+import json
 import os
 from pathlib import Path
 import subprocess
@@ -13,10 +14,12 @@ import sys
 import tempfile
 
 from eval_gguf import micro_f1, run_cli
-from eval_spans import load, mask_metrics
-from publish_hf import CARDS_DIR, MODELS, REPO_ROOT, sha256
+from evaluation.eval_spans import load, mask_metrics
 
-REPO, NAMES, CARD = MODELS["privacy-filter-jp"]
+REPO_ROOT = Path(__file__).resolve().parents[1]
+MODEL = json.loads((REPO_ROOT / "packaging/model.json").read_text(encoding="utf-8"))
+REPO = MODEL["repo"]
+NAMES = {kind: MODEL[kind]["file"] for kind in ("f16", "q8")}
 BRANCH = "develop"
 ARCH = "openai-privacy-filter"
 OPTIONS = ["--structured", "--label-threshold", "private_address=0.85"]
@@ -35,7 +38,7 @@ def prepare_pair(run, temp):
     """Check expert quantization and the shared classifier. Never edit the run."""
     import gguf
     import numpy as np
-    from requant_q8 import EXPERT_WEIGHTS
+    from training.requant_q8 import EXPERT_WEIGHTS
 
     f16, q8 = (run / NAMES[k] for k in ("f16", "q8"))
     original = gguf.GGUFReader(f16)
@@ -50,7 +53,7 @@ def prepare_pair(run, temp):
         # Stage a clean copy only if recreating it preserves every tensor byte.
         print("Legacy Q8 header detected. Checking a temporary copy...", flush=True)
         fixed = temp / q8.name
-        subprocess.run([sys.executable, str(REPO_ROOT / "scripts/requant_q8.py"),
+        subprocess.run([sys.executable, str(REPO_ROOT / "scripts/training/requant_q8.py"),
                         "--in", str(f16), "--out", str(fixed)], check=True)
         quant = gguf.GGUFReader(fixed)
         size = fixed.stat().st_size - quant.data_offset
@@ -98,10 +101,14 @@ def evaluate(cli, files, challenge):
 
 
 def model_card(digests, results):
-    metadata = (CARDS_DIR / CARD).read_text(encoding="utf-8").split("\n---\n", 1)[0]
-    # Do not copy the main release's claims, dates, scores or hashes.
     lines = [
-        metadata, "---", "", "# privacy-filter-jp GGUF (develop)", "",
+        "---", "license: apache-2.0", "base_model: OpenMed/privacy-filter-multilingual",
+        "base_model_relation: finetune", "pipeline_tag: token-classification",
+        "library_name: gguf", "language: [ja]", "tags: [gguf, pii, ner, privacy, redaction]", "---",
+        "", "# privacy-filter-jp GGUF (develop)", "",
+        "This branch tracks the latest candidate. For a reproducible download, use the full "
+        "commit ID from Files and versions as the revision. See the "
+        "[model guide](https://github.com/sumeshi/privacy-filter-jp.cpp/blob/develop/docs/models.md).", "",
         "Japanese token classification for privacy filtering. Experimental weights from "
         "OpenMed/privacy-filter-multilingual, fine-tuned with synthetic Japanese examples "
         "and training data described in the [training guide]"
@@ -157,7 +164,7 @@ def main():
             ap.error("run 'uv run hf auth login' locally with write access to " + REPO)
     with tempfile.TemporaryDirectory(dir=args.run) as temp:
         files = prepare_pair(args.run, Path(temp))
-        digests = {p.name: sha256(p) for p in files}
+        digests = {p.name: payload_hash(p, p.stat().st_size).hex() for p in files}
         print(f"Target: {REPO} ({BRANCH})")
         for name, digest in digests.items():
             print(f"{digest}  {name}")

@@ -1,0 +1,9 @@
+#pragma once
+
+namespace pf::app {
+inline constexpr char version[] = "@PF_VERSION@";
+inline constexpr char revision[] = "@PF_REVISION@";
+inline constexpr char model[] = "@PF_FILENAME@";
+inline constexpr char sha256[] = "@PF_SHA256@";
+inline constexpr char download[] = "https://huggingface.co/@PF_REPO@/resolve/@PF_REVISION@/@PF_FILENAME@";
+}

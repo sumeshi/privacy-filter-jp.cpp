@@ -1,118 +1,96 @@
-name: release
+name: Packages
 
-# Build the CPU CLI (pf-cli) for Linux and attach the archive to the GitHub
-# release. Users then only need to download the archive + the GGUF model from
-# Hugging Face to run it -- no toolchain, no build.
 on:
+  push:
+    branches: [develop, master]
+  pull_request:
+  workflow_dispatch:
   release:
     types: [published]
-  workflow_dispatch:   # manual test build; uploads as an Actions artifact only
 
 permissions:
-  contents: write
+  contents: read
 
 jobs:
-  build:
-    name: linux-x86_64
+  package:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: ubuntu-24.04, platform: linux-x86_64, archive: tar.gz }
+          - { os: windows-2022, platform: windows-x86_64, archive: zip }
+    name: ${{ matrix.platform }}
+    runs-on: ${{ matrix.os }}
+    env:
+      NAME: privacy-filter-jp-cli-${{ matrix.platform }}
+      ARCHIVE: privacy-filter-jp-cli-${{ matrix.platform }}.${{ matrix.archive }}
+      RELEASE_TAG: ${{ github.event.release.tag_name }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+      - name: Build CPU binaries and runtime libraries
+        run: |
+          git submodule update --init ggml
+          version="${RELEASE_TAG:-${GITHUB_SHA:0:12}}"
+          cmake --preset release-portable "-DPF_VERSION=$version"
+          if ! cmake --build --preset release-portable --config Release --parallel 4 2>&1 | tee build.log; then
+            grep -m 8 -E 'error:|error [A-Z]+[0-9]+|undefined reference|Killed' build.log | sed 's/^/::error::/' || true
+            exit 1
+          fi
+          ctest --test-dir build/release-portable -C Release -LE model --output-on-failure --no-tests=error
+      - name: Verify SIMD code in the Linux package
+        if: runner.os == 'Linux'
+        run: |
+          objdump -d build/release-portable/bin/libggml-cpu-skylakex.so > simd.txt
+          grep -q '%zmm' simd.txt
+      - name: Create archive and SHA-256
+        run: |
+          cmake --install build/release-portable --config Release --component app --prefix "$PWD/$NAME"
+          if [[ "$RUNNER_OS" == Windows ]]; then
+            cmake -E tar cf "$ARCHIVE" --format=zip "$NAME"
+          else
+            cmake -E tar czf "$ARCHIVE" "$NAME"
+          fi
+          sha256sum "$ARCHIVE" > "$ARCHIVE.sha256"
+          mkdir unpacked
+          (cd unpacked && cmake -E tar xf "../$ARCHIVE")
+      - name: Verify the extracted package
+        run: python packaging/check.py "unpacked/$NAME"
+      - name: Run the recommended model from the extracted package
+        if: github.event_name == 'release' || github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && contains(github.event.head_commit.message, '[q8]'))
+        run: python packaging/check.py "unpacked/$NAME" --download-q8
+      - uses: actions/upload-artifact@v4
+        if: github.event_name != 'pull_request'
+        with:
+          name: ${{ env.NAME }}
+          if-no-files-found: error
+          compression-level: 0
+          path: |
+            ${{ env.ARCHIVE }}
+            ${{ env.ARCHIVE }}.sha256
+
+  publish:
+    if: github.event_name == 'release'
+    needs: package
     runs-on: ubuntu-latest
-    env:
-      NAME: privacy-filter-jp-cli-linux-x86_64
+    permissions:
+      contents: write
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
         with:
-          submodules: recursive
-
-      # release-portable = every ggml-cpu ISA variant, runtime-dispatched, no
-      # -march=native. One archive runs on any x86-64 host yet still uses
-      # AVX-512/VNNI where present. CPU only (GPU builds need the CUDA/Vulkan
-      # runtime on the user's machine, so they are not shipped prebuilt).
-      - name: configure
-        run: cmake --preset release-portable -DPF_BUILD_TESTS=OFF
-
-      # No --target: the ggml-cpu ISA variant libraries are dlopen()d at run
-      # time (GGML_BACKEND_DL), not linked, so building only pf-cli would omit
-      # them. Build all, then package just pf-cli + the ggml libs below.
-      - name: build
-        run: cmake --build build/release-portable --config Release --parallel 4
-
-      - name: stage archive
+          pattern: privacy-filter-jp-cli-*
+          merge-multiple: true
+      - name: Attach both verified packages to this release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.event.release.tag_name }}
         run: |
-          mkdir -p "$NAME"
-          # pf-cli plus the ggml runtime libraries it dlopen()s at run time.
-          find build/release-portable -type f -name 'pf-cli' -exec cp {} "$NAME/" \;
-          # Shared libs are staged as e.g. libggml.so.0.15.1 with SONAME
-          # symlinks (libggml.so.0, libggml-base.so.0) pointing at them.
-          # `find -type f` drops the symlinks, leaving the loader unable
-          # to resolve NEEDED "libggml.so.0". Copy the regular files, then
-          # restore the SONAME links as relative links inside the staging
-          # dir so the archive is self-contained.
-          find build/release-portable -type f \( -name '*.so' -o -name '*.so.*' \) -exec cp {} "$NAME/" \;
-          for so in "$NAME"/*.so.*.*; do
-            [ -e "$so" ] || continue
-            base=$(basename "$so")
-            # libfoo.so.0.15.1 -> libfoo.so.0  (strip MINOR.PATCH)
-            link=${base%.*.*}
-            ln -sf "$base" "$NAME/$link"
-          done
-          cp README.md LICENSE "$NAME/"
-          cp third_party/json11/LICENSE.txt "$NAME/LICENSE-json11.txt"
-          ls -la "$NAME"
-          tar czf "$NAME.tar.gz" "$NAME"
-
-      - name: upload to release
-        if: github.event_name == 'release'
-        uses: softprops/action-gh-release@v2
-        with:
-          files: ${{ env.NAME }}.tar.gz
-
-      - name: upload as artifact (manual build)
-        if: github.event_name == 'workflow_dispatch'
-        uses: actions/upload-artifact@v4
-        with:
-          name: ${{ env.NAME }}
-          path: ${{ env.NAME }}.tar.gz
-
-  build-windows:
-    name: windows-x86_64
-    runs-on: windows-latest
-    env:
-      NAME: privacy-filter-jp-cli-windows-x86_64
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          submodules: recursive
-
-      - name: configure
-        run: cmake --preset release-portable -DPF_BUILD_TESTS=OFF
-
-      # VS is multi-config: --config Release here, and the ggml-cpu ISA
-      # variant DLLs are loaded at run time (GGML_BACKEND_DL), same as the
-      # Linux .so packaging above -- ship pf-cli.exe plus every ggml DLL
-      # next to it.
-      - name: build
-        run: cmake --build build/release-portable --config Release --parallel 4
-
-      - name: stage archive
-        shell: pwsh
-        run: |
-          New-Item -ItemType Directory -Path $env:NAME | Out-Null
-          Get-ChildItem -Path build/release-portable -Recurse -File |
-            Where-Object { $_.Name -eq 'pf-cli.exe' -or $_.Extension -eq '.dll' } |
-            Copy-Item -Destination $env:NAME
-          Copy-Item README.md,LICENSE $env:NAME
-          Copy-Item third_party/json11/LICENSE.txt "$env:NAME/LICENSE-json11.txt"
-          Get-ChildItem $env:NAME
-          Compress-Archive -Path $env:NAME -DestinationPath "$env:NAME.zip"
-
-      - name: upload to release
-        if: github.event_name == 'release'
-        uses: softprops/action-gh-release@v2
-        with:
-          files: ${{ env.NAME }}.zip
-
-      - name: upload as artifact (manual build)
-        if: github.event_name == 'workflow_dispatch'
-        uses: actions/upload-artifact@v4
-        with:
-          name: ${{ env.NAME }}
-          path: ${{ env.NAME }}.zip
+          sha256sum -c *.sha256
+          gh release upload "$TAG" *.tar.gz *.zip *.sha256 --repo "$GITHUB_REPOSITORY"

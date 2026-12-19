@@ -77,6 +77,14 @@ static decoded decode_utf8(const char * text, size_t len) {
     return d;
 }
 
+bool is_utf8_text(std::string_view text) {
+    // Use exactly the same definition of malformed UTF-8 as the tokenizer.
+    const auto d = decode_utf8(text.data(), text.size());
+    for (auto cp : d.cp)
+        if (cp == 0 || cp > 0x10FFFF) return false;
+    return true;
+}
+
 static inline bool is_crlf(uint32_t cp) { return cp == '\r' || cp == '\n'; }
 
 // (?i:'s|'t|'re|'ve|'m|'ll|'d) — returns matched length in codepoints (0 if none)

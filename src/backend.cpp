@@ -1,4 +1,5 @@
 #include "backend.h"
+#include "executable.h"
 
 #include <ggml-backend.h>
 #include <ggml-cpu.h>
@@ -49,7 +50,20 @@ void parse_device(const std::string & req, std::string & name, int & index) {
 // (and without Nix's wrapper silently dropping -march=native). No-op / harmless
 // for a statically-linked build, where backends register at static-init.
 static void load_backends_once() {
-    static const bool done = [] { ggml_backend_load_all(); return true; }();
+    static const bool done = [] {
+#ifdef PF_PORTABLE_LAYOUT
+        // Installed CPU variants live under lib/. In a build tree they
+        // live beside the executable. Never search the input document's cwd.
+        auto dir = executable_dir();
+        if (dir.empty()) return false;
+        std::error_code ec;
+        if (std::filesystem::is_directory(dir / "lib", ec)) dir /= "lib";
+        ggml_backend_load_all_from_path(dir.u8string().c_str());
+#else
+        ggml_backend_load_all();
+#endif
+        return true;
+    }();
     (void) done;
 }
 

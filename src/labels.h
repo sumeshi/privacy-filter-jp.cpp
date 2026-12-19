@@ -9,7 +9,7 @@
 
 namespace pf {
 
-// Match scripts/labels.py. Keep raw GGUF category names in the C ABI.
+// Match scripts/evaluation/labels.py. Keep raw GGUF category names in the C ABI.
 inline std::string_view normalized_label(std::string_view name) {
     if (name == "FIRSTNAME" || name == "MIDDLENAME" || name == "LASTNAME" || name == "PREFIX")
         return "private_person";

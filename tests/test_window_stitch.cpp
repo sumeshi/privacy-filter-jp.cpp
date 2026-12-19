@@ -46,12 +46,12 @@ int main() {
     }
     // The skip above is the only legitimate one (model testing not requested).
     // Once PF_GGUF_DIR/PF_FIXTURES are set, the GGUF and fixture are hard
-    // requirements -- CI regenerates both every run (scripts/convert.py +
-    // scripts/hf_dump.py), so a missing asset fails loudly rather than silently
+    // requirements -- CI regenerates both every run (scripts/training/convert.py +
+    // tests/reference/hf_dump.py), so a missing asset fails loudly rather than silently
     // skipping the gate.
     std::vector<int32_t> ids;
     if (!read_i32(std::string(fixtures) + "/long-3k/tokens.i32", ids)) {
-        std::fprintf(stderr, "FAIL: required long-3k fixture missing (scripts/hf_dump.py)\n");
+        std::fprintf(stderr, "FAIL: required long-3k fixture missing (tests/reference/hf_dump.py)\n");
         return 1;
     }
     const int n = (int) ids.size();
@@ -61,7 +61,7 @@ int main() {
     if (FILE * f = std::fopen(f16.c_str(), "rb")) {
         std::fclose(f);
     } else {
-        std::fprintf(stderr, "FAIL: required f16 GGUF missing (scripts/convert.py): %s\n", f16.c_str());
+        std::fprintf(stderr, "FAIL: required f16 GGUF missing (scripts/training/convert.py): %s\n", f16.c_str());
         return 1;
     }
     pf::model m;

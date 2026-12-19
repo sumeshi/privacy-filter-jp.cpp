@@ -15,10 +15,13 @@
 
 #include <cstdint>
 #include <string>
+#include <string_view>
 #include <unordered_map>
 #include <vector>
 
 namespace pf {
+
+bool is_utf8_text(std::string_view text);
 
 struct token_span {
     int32_t id;

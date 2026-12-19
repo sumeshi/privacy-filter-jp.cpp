@@ -7,7 +7,7 @@ from statistics import median
 import time
 
 from eval_gguf import micro_f1, preserves_coverage, run_cli
-from eval_spans import load, mask_metrics, span_set
+from evaluation.eval_spans import load, mask_metrics, span_set
 
 ROOT = Path(__file__).resolve().parents[1]
 

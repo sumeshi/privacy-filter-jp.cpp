@@ -8,9 +8,9 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 from eval_gguf import convert, preserves_coverage, run_cli, suggest
-from eval_spans import mask_metrics
-from run_pf_hf import postprocess, remap_and_merge
-from training_data import exclude_templates, load_training_rows, split_rows, template
+from evaluation.eval_spans import mask_metrics
+from evaluation.run_pf_hf import postprocess, remap_and_merge
+from training.training_data import exclude_templates, load_training_rows, split_rows, template
 
 
 def row(text, *ranges):

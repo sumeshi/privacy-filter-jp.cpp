@@ -10,7 +10,7 @@ option(PF_CUDA   "Enable the ggml CUDA backend"   OFF)
 option(PF_FUZZ   "Build libFuzzer targets (clang only)" OFF)
 # OFF lets a consumer (e.g. the LocalAI gRPC backend) add_subdirectory() this
 # project and link the pf lib without pulling in the CLI/bench/test tree.
-option(PF_BUILD_TOOLS "Build pf-cli and pf-bench" ON)
+option(PF_BUILD_TOOLS "Build pf-cli, the Windows app and pf-bench" ON)
 option(PF_BUILD_TESTS "Build the test suite"      ON)
 set(PF_FUZZ_SANITIZERS "fuzzer,address,undefined" CACHE STRING
     "Sanitizers for fuzz builds")
@@ -72,43 +72,58 @@ target_link_libraries(pf PUBLIC ggml)
 target_compile_options(pf PRIVATE ${PF_WARNING_FLAGS} ${PF_MSVC_UTF8})
 
 if (PF_BUILD_TOOLS)
-    add_executable(pf-cli tools/pf-cli.cpp tools/structured.cpp third_party/json11/json11.cpp)
-    target_link_libraries(pf-cli PRIVATE pf)
+    set(PF_VERSION "local" CACHE STRING "Application release tag or build ID")
+    if (NOT PF_VERSION MATCHES "^[A-Za-z0-9._+-]+$")
+        message(FATAL_ERROR "PF_VERSION must be a tag or commit identifier")
+    endif()
+    set(manifest "${CMAKE_CURRENT_SOURCE_DIR}/packaging/model.json")
+    set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${manifest}")
+    file(READ "${manifest}" model)
+    string(JSON PF_REPO GET "${model}" repo)
+    string(JSON PF_REVISION GET "${model}" revision)
+    string(JSON PF_FILENAME GET "${model}" q8 file)
+    string(JSON PF_SHA256 GET "${model}" q8 sha256)
+    configure_file(app/version.h.in generated/version.h @ONLY)
+
+    add_library(pf-app STATIC app/mask.cpp app/structured.cpp)
+    target_link_libraries(pf-app PUBLIC pf)
+    target_include_directories(pf-app PUBLIC app "${CMAKE_CURRENT_BINARY_DIR}/generated" PRIVATE src)
+    target_compile_options(pf-app PRIVATE ${PF_WARNING_FLAGS} ${PF_MSVC_UTF8})
+
+    add_executable(pf-cli app/pf-cli.cpp third_party/json11/json11.cpp)
+    target_link_libraries(pf-cli PRIVATE pf-app)
     target_include_directories(pf-cli PRIVATE src third_party/json11)
     target_compile_options(pf-cli PRIVATE ${PF_WARNING_FLAGS} ${PF_MSVC_UTF8})
 
-    add_executable(pf-bench bench/pf-bench.cpp)
+    if (WIN32)
+        add_executable(privacy-filter-jp WIN32 app/windows.cpp app/windows.rc)
+        target_link_libraries(privacy-filter-jp PRIVATE pf-app comdlg32 shell32 bcrypt)
+        target_compile_options(privacy-filter-jp PRIVATE
+            "$<$<COMPILE_LANGUAGE:CXX>:${PF_WARNING_FLAGS};${PF_MSVC_UTF8}>")
+        if (MINGW)
+            target_link_options(privacy-filter-jp PRIVATE -municode)
+            target_link_options(pf-cli PRIVATE -municode)
+        endif()
+    endif()
+
+    add_executable(pf-bench tests/performance/pf-bench.cpp)
     target_link_libraries(pf-bench PRIVATE pf)
     target_include_directories(pf-bench PRIVATE src)
     target_compile_options(pf-bench PRIVATE ${PF_WARNING_FLAGS} ${PF_MSVC_UTF8})
 
-    # GFLOP/s by dtype/shape -- diagnostic for the CPU matmul analysis
-    # (docs/cpu-perf.md). Links ggml directly; no pf/model deps.
-    add_executable(pf-gemm-bench bench/gemm_microbench.cpp)
-    target_link_libraries(pf-gemm-bench PRIVATE ggml)
-
-    # Prototype: O(n*band) block-local attention == full masked attention
-    # (bit-identical), with an O(n*B) mask instead of O(n^2). Proof-of-concept
-    # for de-windowing; see docs/cpu-perf.md. Args: [block] [tokens].
-    add_executable(pf-banded-proto bench/banded_attn_proto.cpp)
-    target_link_libraries(pf-banded-proto PRIVATE ggml)
-
-    # In the shared-lib portable layout (GGML_BACKEND_DL) the ggml runtime
-    # libs (libggml.so.0 etc.) are placed next to pf-cli in the release
-    # archive. Without an RPATH the loader can't find them there. `$ORIGIN`
-    # makes the binary look in its own directory, matching how the archive
-    # is staged (.so/.dll alongside the executable). Skipped for static
-    # builds (no shared deps) and Windows (DLLs are found by the OS next
-    # to the .exe already).
+    # CMake's install component sets the final portable layout separately.
     if (BUILD_SHARED_LIBS AND NOT WIN32)
-        set_target_properties(pf-cli pf-bench pf-gemm-bench pf-banded-proto
+        set_target_properties(pf-cli pf-bench
             PROPERTIES BUILD_RPATH "$ORIGIN" INSTALL_RPATH "$ORIGIN")
+    endif()
+    if (GGML_BACKEND_DL AND GGML_CPU_ALL_VARIANTS AND (WIN32 OR CMAKE_SYSTEM_NAME STREQUAL "Linux"))
+        include(packaging/install.cmake)
     endif()
 endif()
 
 if (PF_FUZZ)
     foreach(target fuzz_tokenizer fuzz_gguf)
-        add_executable(${target} fuzz/${target}.cpp)
+        add_executable(${target} tests/fuzz/${target}.cpp)
         target_link_libraries(${target} PRIVATE pf)
         target_include_directories(${target} PRIVATE src)
     endforeach()

@@ -69,14 +69,14 @@ def main():
     paths = prepare(out / "data", args)
     checkpoint = out / "model-ft"
     local = Path(args.base_model)
-    run("scripts/finetune_jp.py", "--base-model", local.resolve() if local.is_dir() else args.base_model,
+    run("scripts/training/finetune_jp.py", "--base-model", local.resolve() if local.is_dir() else args.base_model,
         "--data", *paths, "--exclude-templates", *EVAL_SETS, "--out", checkpoint,
         "--epochs", args.epochs, "--lr", "1e-4",
         "--batch-size", args.batch_size, "--max-length", 384, "--sampling", args.sampling)
 
     f16, q8 = (out / f"privacy-filter-jp-{kind}.gguf" for kind in ("f16", "q8"))
-    run("scripts/convert.py", "--model", checkpoint, "--outfile", f16, "--name", "privacy-filter-jp")
-    run("scripts/requant_q8.py", "--in", f16, "--out", q8)
+    run("scripts/training/convert.py", "--model", checkpoint, "--outfile", f16, "--name", "privacy-filter-jp")
+    run("scripts/training/requant_q8.py", "--in", f16, "--out", q8)
     for model in (f16, q8):
         print(f"eval2 / {model.name}", flush=True)
         run("scripts/eval_gguf.py", "--model", model, "--cli", args.cli.resolve(), "--device", args.device)
