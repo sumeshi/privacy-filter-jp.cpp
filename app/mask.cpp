@@ -91,13 +91,13 @@ static std::string save_new(const fs::path & path, const std::string & data) {
         unlink(path.c_str());
     }
 #endif
-    if (!file) return errno == EEXIST ? "出力先がすでに存在します。既存のファイルは上書きしません。"
-                                      : "出力先を作成できません。フォルダーの書き込み権限を確認してください。";
+    if (!file) return errno == EEXIST ? "Output file already exists."
+                                      : "Cannot create the output file. Check folder permissions.";
     const auto written = std::fwrite(data.data(), 1, data.size(), file);
     if (std::fclose(file) != 0 || written != data.size()) {
         std::error_code ec;
         fs::remove(path, ec);
-        return "保存できません。ディスクの空き容量を確認してください。";
+        return "Could not save the file. Check free disk space.";
     }
     return {};
 }
@@ -105,32 +105,32 @@ static std::string save_new(const fs::path & path, const std::string & data) {
 std::string mask_file(const fs::path & input, const fs::path & weights) try {
     auto ext = input.extension().u8string();
     for (char & c : ext) if (c >= 'A' && c <= 'Z') c += 'a' - 'A';
-    if (ext != ".txt") return "UTF-8 の .txt ファイルを選んでください。";
+    if (ext != ".txt") return "Select a UTF-8 .txt file.";
     const auto output = output_path(input);
-    if (fs::exists(output)) return "出力先がすでに存在します。既存のファイルは上書きしません。";
-    if (!fs::is_regular_file(input)) return "入力ファイルを開けません。";
+    if (fs::exists(output)) return "Output file already exists.";
+    if (!fs::is_regular_file(input)) return "Cannot open the input file.";
     std::ifstream in(input, std::ios::binary | std::ios::ate);
     const auto size = in.tellg();
-    if (size < 0 || size > INT32_MAX) return "入力ファイルのサイズを確認してください。";
+    if (size < 0 || size > INT32_MAX) return "Invalid input file size.";
     std::string text(static_cast<size_t>(size), '\0');
-    if (!in.seekg(0).read(text.data(), size)) return "入力ファイルを読み込めません。";
+    if (!in.seekg(0).read(text.data(), size)) return "Cannot read the input file.";
     const bool bom = text.compare(0, 3, "\xef\xbb\xbf") == 0;
     if (bom) text.erase(0, 3);
-    if (text.empty() || !is_utf8_text(text)) return "空ではない UTF-8 テキストを選んでください。";
+    if (text.empty() || !is_utf8_text(text)) return "Select a nonempty UTF-8 text file.";
     if (!fs::is_regular_file(weights))
-        return std::string("モデルが見つかりません。次の Q8 を実行ファイルと同じ場所に置いてください。\n") + download;
+        return std::string("Model missing. Save the recommended Q8 next to the executable.\n") + download;
 
     std::unique_ptr<pf_ctx, decltype(&pf_free)> ctx(pf_load(weights.u8string().c_str(), "cpu", 0), pf_free);
-    if (!ctx || pf_last_error(ctx.get())) return "モデルを読み込めません。GGUF ファイルを確認してください。";
+    if (!ctx || pf_last_error(ctx.get())) return "Could not load the GGUF model.";
     std::vector<pf_entity> ents;
     if (classify_candidates(ctx.get(), text.data(), text.size(), 0.5f, ents) != 0)
-        return "マスク処理が失敗しました。出力ファイルは作成していません。";
+        return "Masking failed.";
     auto hits = detections(text, ents, {{"private_address", 0.85f}}, 0.5f, true);
     auto result = redact(text, hits, false, "***");
     if (bom) result.insert(0, "\xef\xbb\xbf");
     return save_new(output, result);
 } catch (const std::exception &) {
-    return "処理できません。ファイルのパスや空きメモリを確認してください。";
+    return "Could not process the file. Check its path and available memory.";
 }
 
 } // namespace pf::app

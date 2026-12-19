@@ -1,67 +1,77 @@
-# Privacy Filter JP
+# privacy-filter-jp.cpp
 
-日本語の文章に含まれる氏名・住所・電話番号などを、手元の PC で `***` に置き換えます。
-文書を外部に送信せず、モデルを取得した後はオフラインで使えます。Python や GPU は不要です。
+[日本語](README-JP.md)
 
-```text
-お問い合わせは taro@example.test までお願いします。
-                    ↓
-お問い合わせは *** までお願いします。
-```
+Privacy Filter JP detects and masks personal information in Japanese text. It builds on [OpenAI Privacy Filter](https://huggingface.co/openai/privacy-filter) and runs a Japanese fine-tune of [OpenMed Privacy Filter Multilingual](https://huggingface.co/OpenMed/privacy-filter-multilingual) in a fork of [privacy-filter.cpp](https://github.com/localai-org/privacy-filter.cpp).
 
-**元のファイルはそのまま残ります。** 見落としや誤検出があるので、共有前にはマスク後の内容を確認してください。
+The training data targets Japanese names next to titles and honorifics, addresses with building and room numbers, and identifiers in forms and support logs. On a [held-out Japanese benchmark](#evaluation), the app masked every annotated character in 40 of 45 documents containing personal information.
 
-## ダウンロード
+## Quick start
 
-アプリは GitHub、モデルは Hugging Face で配布します。**このページはファイル選択に対応した開発版の手順です。**
+Get the app from [GitHub Releases](https://github.com/sumeshi/privacy-filter-jp.cpp/releases) and the [recommended Q8 model from Hugging Face](https://huggingface.co/sumeshi/privacy-filter-jp-GGUF/resolve/f98bcea385221dfb8ce3019a5afb5a88f5e75dce/privacy-filter-jp-q8.gguf?download=true) (1.64 GB). Both interfaces use the same model and masking settings.
 
-| 必要なもの | 入手先 |
-|---|---|
-| Windows 64 ビット | [Actions の Packages](https://github.com/sumeshi/privacy-filter-jp.cpp/actions/workflows/release.yml?query=branch%3Adevelop) → `privacy-filter-jp-cli-windows-x86_64` |
-| Linux x86-64 | [Actions の Packages](https://github.com/sumeshi/privacy-filter-jp.cpp/actions/workflows/release.yml?query=branch%3Adevelop) → `privacy-filter-jp-cli-linux-x86_64` |
-| 日本語モデル Q8（共通、約 1.64 GB） | [推奨モデルをダウンロード](https://huggingface.co/sumeshi/privacy-filter-jp-GGUF/resolve/f98bcea385221dfb8ce3019a5afb5a88f5e75dce/privacy-filter-jp-q8.gguf?download=true) |
+### GUI
 
-GitHub にログインし、緑のチェックが付いた実行の **Artifacts** から OS に合うものを選びます。
-ダウンロードした ZIP の中に、アプリの ZIP または `.tar.gz` と照合用の `.sha256` があります。
-中のアーカイブも展開し、`START.txt` が見えるフォルダーを開きます。
+Open `privacy-filter-jp.exe`. **Download recommended model** opens the Q8 download in your browser. Choose **Select local Q8…** to open it. The app automatically detects `privacy-filter-jp-q8.gguf` beside the executable.
 
-[従来の安定版（コマンド操作）](https://github.com/sumeshi/privacy-filter-jp.cpp/releases/latest) は [安定版の使い方](https://github.com/sumeshi/privacy-filter-jp.cpp/blob/20260703.5/README-ja.md) と [公開モデル](https://huggingface.co/sumeshi/privacy-filter-jp-GGUF/tree/main) をご利用ください。
+Use **Select file…** or drop a UTF-8 `.txt` file onto the window. The included [`sample.txt`](https://github.com/sumeshi/privacy-filter-jp-datasets/blob/ca3a459a551f7cab9fa1d7efc5e424cc49a752e4/samples/sample.txt) is a fictional handover with email, billing details and a notification log. Its output is `sample.masked.txt`.
 
-## Windows で使う
+### CLI
 
-1. `privacy-filter-jp.exe` をダブルクリックします。DLL と `lib` も同じフォルダーに残してください。
-2. 初回は「Q8 をブラウザーで取得」からモデルを保存し、「モデルを選択」で開きます。上のリンクから取得済みなら、そのファイルを選ぶだけです。元のファイル名で `.exe` の隣に置くと、次回から自動で見つかります。
-3. 「ファイルを選んでマスク」で同梱の `sample.txt` を選びます。自分の文書を使うときは、画面に **UTF-8 の .txt** を 1 件ずつドロップすることもできます。
-4. 同じフォルダーにできた `sample.masked.txt` を開きます。既存のファイルは上書きしません。
-
-## Linux で使う
-
-モデル `privacy-filter-jp-q8.gguf` を `pf-cli` と同じフォルダーに置き、そこで実行します。
+Place `privacy-filter-jp-q8.gguf` beside `pf-cli` or pass its path with `--model`.
 
 ```sh
 ./pf-cli mask sample.txt
-cat sample.masked.txt
 ```
 
-別の場所にあるモデルは `./pf-cli mask input.txt --model /path/to/model.gguf` で指定できます。
-Windows のコマンド版も `.\pf-cli.exe mask sample.txt` で動きます。
+For pipelines, `redact` writes masked text to stdout and `classify` returns detections with UTF-8 byte offsets. Use `--labels` for replacements such as `[PERSON]` and `--jsonl` for a stream of `{"text":"…"}` records.
 
-## サンプル文書で試す
+```sh
+./pf-cli redact privacy-filter-jp-q8.gguf --structured --label-threshold private_address=0.85 < sample.txt
+./pf-cli redact privacy-filter-jp-q8.gguf --jsonl --labels < input.jsonl > output.jsonl
+```
 
-どちらも実行ファイルと同じフォルダーにあります。以前の配布物を使っている場合は、下のリンク先で **Download raw file** を選んで保存できます。
+## Evaluation
 
-| 入力 | 試せる内容 | 出力 |
-|---|---|---|
-| [sample.txt](packaging/sample.txt) | メールアドレス 1 件を含む短文 | `sample.masked.txt` |
-| [scan_doc_ja.txt](packaging/scan_doc_ja.txt) | 配送先変更・請求・問い合わせ履歴・ログを含む架空の業務文書（約 4,000 字） | `scan_doc_ja.masked.txt` |
+[Privacy Filter JP Datasets](https://github.com/sumeshi/privacy-filter-jp-datasets/tree/ca3a459a551f7cab9fa1d7efc5e424cc49a752e4) contains hand-written Japanese records with eight labels covering names, addresses, phone numbers, email, dates, URLs, identifiers and credentials. The held-out `challenge2` split has 98 annotated spans in 45 documents and 9 documents with no annotated spans. Training excludes matching templates after replacing entities with their labels and normalizing digits.
 
-長文では、同じ氏名や電話番号が繰り返し登場する箇所と、ログ内の認証情報を原稿と見比べてみてください。
+All three Q8 models ran on CPU with the same CLI. **Default F1** uses a threshold of 0.5. **App F1** adds structured-field rules and sets the address threshold to 0.85. The last three columns use the app settings.
 
-## もっと詳しく
+| Q8 model | Default F1 | App F1 | PII characters masked | Fully masked positive documents | Non-PII characters masked |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| [OpenAI Privacy Filter](https://huggingface.co/LocalAI-io/privacy-filter-GGUF/tree/935d86882f4b5dc6e0eef05aae48ae5ba0a82a7a) | 0.536 | 0.616 | 1,170 / 1,392 | 30 / 45 | 68 / 1,319 |
+| [OpenMed Privacy Filter Multilingual](https://huggingface.co/LocalAI-io/privacy-filter-multilingual-GGUF/tree/97a8fa7afd35eee8578594cbb6d4c8662faaba06) | 0.448 | 0.528 | 926 / 1,392 | 20 / 45 | 59 / 1,319 |
+| [Privacy Filter JP](https://huggingface.co/sumeshi/privacy-filter-jp-GGUF/tree/f98bcea385221dfb8ce3019a5afb5a88f5e75dce) | **0.869** | **0.885** | **1,375 / 1,392** | **40 / 45** | **25 / 1,319** |
 
-- [コマンドの使い方](docs/cli.md) — パイプ、ラベル置換、JSONL の一括処理、検出位置の取得
-- [モデルの選び方](docs/models.md) — 推奨版、更新方法、バージョンの確認、評価結果
-- [開発とビルド](CONTRIBUTING.md) · [学習と評価](docs/finetuning-jp.md) · [English](docs/english.md)
+Micro F1 requires an exact match on both boundaries and the label. The scorer maps known label aliases to the eight categories and counts unmatched predictions as false positives. Character coverage ignores labels. A document counts as fully masked only if every annotated character is covered.
 
-[privacy-filter.cpp](https://github.com/localai-org/privacy-filter.cpp) をベースにした日本語向けのツールです。
-アプリのライセンスは [MIT](LICENSE) です。モデルの利用条件は [Hugging Face](https://huggingface.co/sumeshi/privacy-filter-jp-GGUF) で確認できます。
+We used `eval2` (52 documents) and `formats` (64 documents) for development. JP scored 0.979 and 0.890 respectively with app settings. The table above uses only `challenge2`.
+
+## Build and reproduce
+
+From a source checkout with CMake 3.25+ and a C++17 compiler, build the CLI and run the unit tests.
+
+```sh
+git submodule update --init --recursive
+cmake --preset release
+cmake --build --preset release --config Release --parallel 4
+ctest --test-dir build/release -C Release -LE model --output-on-failure
+```
+
+The benchmark downloads the three pinned GGUFs into `runs/models` and verifies their SHA-256 checksums. Use Python 3.11+ and curl. The command assumes the CLI is at `build/release/pf-cli`. For other build layouts, pass `--cli PATH`.
+
+```sh
+uv run python scripts/bench_candidate.py --compare-models runs/models --challenge2
+```
+
+To fine-tune from OpenMed and export F16 and Q8, choose a new output directory.
+
+```sh
+uv venv --python 3.13
+uv pip install --torch-backend=auto -r scripts/requirements.txt
+uv run python scripts/train_jp.py --out runs/japanese
+```
+
+GitHub tags identify app releases. Each package pins a Hugging Face revision in `model.json`. Run `./pf-cli --version` for its Q8 URL and SHA-256. The [runtime](https://github.com/sumeshi/privacy-filter-jp.cpp/blob/develop/LICENSE) uses the MIT License. The [model](https://huggingface.co/sumeshi/privacy-filter-jp-GGUF/tree/f98bcea385221dfb8ce3019a5afb5a88f5e75dce) uses Apache 2.0.
+
+**Limitations.** These are small, fictional datasets. Real documents can contain missed or incorrectly masked text. `mask` keeps the original file and refuses to overwrite existing output. `classify` includes the original detected text.

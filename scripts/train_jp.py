@@ -6,8 +6,8 @@ import subprocess
 import sys
 
 ROOT = Path(__file__).resolve().parents[1]
-DATA = ROOT / "datasets/jp-data"
-BENCH = ROOT / "datasets/benchmark"
+DATA = ROOT / "datasets"
+BENCH = DATA / "benchmark"
 EVAL_SETS = [BENCH / f"{name}.jsonl" for name in ("eval2", "formats", "challenge2")]
 
 
@@ -64,7 +64,7 @@ def main():
     if not args.cli.is_file():
         ap.error("build pf-cli first or pass --cli")
     if not (DATA / "scripts/validate_jsonl.py").is_file():
-        ap.error("initialize the datasets/jp-data submodule")
+        ap.error("initialize the datasets submodule")
     out.mkdir(parents=True)
     paths = prepare(out / "data", args)
     checkpoint = out / "model-ft"

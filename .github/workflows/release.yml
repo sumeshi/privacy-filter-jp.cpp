@@ -37,7 +37,7 @@ jobs:
           python-version: '3.13'
       - name: Build CPU binaries and runtime libraries
         run: |
-          git submodule update --init ggml
+          git submodule update --init ggml datasets
           version="${RELEASE_TAG:-${GITHUB_SHA:0:12}}"
           cmake --preset release-portable "-DPF_VERSION=$version"
           if ! cmake --build --preset release-portable --config Release --parallel 4 2>&1 | tee build.log; then

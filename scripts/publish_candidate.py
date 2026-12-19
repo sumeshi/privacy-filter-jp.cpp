@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Check a local train_jp run and publish its GGUF pair to the HF develop branch.
 
-Dry runs are offline. Only the two GGUFs and a fresh model card are uploaded.
+Local runs are offline by default. --card-only reads the published evaluation and never uploads weights.
 Uploads use HTTP (LFS) by default. Set HF_HUB_DISABLE_XET=0 to opt into Xet.
 """
 import argparse
@@ -23,6 +23,7 @@ NAMES = {kind: MODEL[kind]["file"] for kind in ("f16", "q8")}
 BRANCH = "develop"
 ARCH = "openai-privacy-filter"
 OPTIONS = ["--structured", "--label-threshold", "private_address=0.85"]
+PINNED = {name: MODEL[kind]["sha256"] for kind, name in NAMES.items()}
 
 
 def payload_hash(path, length):
@@ -101,31 +102,94 @@ def evaluate(cli, files, challenge):
 
 
 def model_card(digests, results):
-    lines = [
-        "---", "license: apache-2.0", "base_model: OpenMed/privacy-filter-multilingual",
-        "base_model_relation: finetune", "pipeline_tag: token-classification",
-        "library_name: gguf", "language: [ja]", "tags: [gguf, pii, ner, privacy, redaction]", "---",
-        "", "# privacy-filter-jp GGUF (develop)", "",
-        "This branch tracks the latest candidate. For a reproducible download, use the full "
-        "commit ID from Files and versions as the revision. See the "
-        "[model guide](https://github.com/sumeshi/privacy-filter-jp.cpp/blob/develop/docs/models.md).", "",
-        "Japanese token classification for privacy filtering. Experimental weights from "
-        "OpenMed/privacy-filter-multilingual, fine-tuned with synthetic Japanese examples "
-        "and training data described in the [training guide]"
-        "(https://github.com/sumeshi/privacy-filter-jp.cpp/blob/develop/docs/finetuning-jp.md).",
-        "", "Download these files using revision `develop`. The Q8 variant quantizes the "
-        "MoE expert matrices to Q8_0. Check outputs before use. Sensitive information can remain visible.",
-        "", "## SHA-256", "",
-        *[f"- `{name}` — `{digest}`" for name, digest in digests.items()],
-        "", "## Local CPU evaluation", "",
-        "The [develop CLI](https://github.com/sumeshi/privacy-filter-jp.cpp/tree/develop) used "
-        f"`{' '.join(OPTIONS)}` and a global threshold of 0.5. The address threshold and "
-        "post-processing were selected using eval2. That split measures development performance.",
-        "", "| Split | File | Exact micro F1 | PII characters masked | Complete spans | "
-        "Fully masked positive documents | Extra characters masked |",
-        "|---|---|---:|---:|---:|---:|---:|", *results, "",
-    ]
-    return "\n".join(lines).encode("utf-8")
+    revision = MODEL["revision"] if digests == PINNED else BRANCH
+    q8 = NAMES["q8"]
+    checksums = "\n".join(f"{digest}  {name}" for name, digest in digests.items())
+    scores = "\n".join(results)
+    return f"""---
+license: apache-2.0
+base_model: OpenMed/privacy-filter-multilingual
+base_model_relation: finetune
+pipeline_tag: token-classification
+library_name: gguf
+language: [ja]
+tags: [gguf, pii, ner, privacy, redaction]
+---
+
+# Privacy Filter JP GGUF
+
+Japanese token classification for detecting personal information in forms, correspondence and support logs.
+This model fine-tunes [OpenMed Privacy Filter Multilingual](https://huggingface.co/OpenMed/privacy-filter-multilingual),
+which builds on [OpenAI Privacy Filter](https://huggingface.co/openai/privacy-filter).
+
+[Privacy Filter JP Datasets](https://github.com/sumeshi/privacy-filter-jp-datasets/tree/develop) provides
+synthetic training examples for Japanese names, addresses, phone numbers, email, dates, URLs, IDs and credentials.
+The training pipeline also supports Japan Post locality names and Stockmark Japanese NER data.
+
+## Quick start
+
+Use [privacy-filter-jp.cpp](https://github.com/sumeshi/privacy-filter-jp.cpp/releases) with the Q8 file (1.64 GB).
+Q8 quantizes the mixture-of-experts weight matrices to Q8_0. The F16 file (2.82 GB) retains their original precision.
+
+```sh
+hf download {REPO} {q8} --revision {revision} --local-dir .
+./pf-cli mask sample.txt --model {q8}
+```
+
+The output is `sample.masked.txt`. The model repository uses `main` for releases and `develop` for candidates.
+A full Hugging Face commit ID pins a specific version.
+
+## Japanese evaluation
+
+The CPU CLI used a threshold of 0.5 with `{" ".join(OPTIONS)}`.
+We used `eval2` for development and reserved `challenge2` for aggregate evaluation.
+Micro F1 requires an exact label and span match. Masking coverage counts annotated characters regardless of label.
+
+| Split | File | Micro F1 | PII characters masked | Complete spans | Fully masked positive documents | Non-PII characters masked |
+| --- | --- | ---: | ---: | ---: | ---: | ---: |
+{scores}
+
+The [Q8 comparison](https://github.com/sumeshi/privacy-filter-jp.cpp/tree/develop#evaluation) includes OpenAI and
+OpenMed under identical settings. These small, fictional datasets cannot establish performance on real records.
+Some identifying text may remain visible.
+
+## SHA-256
+
+```text
+{checksums}
+```
+""".encode("utf-8")
+
+
+def verify_weights(info, digests):
+    remote = {f.rfilename: f.lfs.sha256 for f in info.siblings if f.lfs}
+    if any(remote.get(k) != v for k, v in digests.items()):
+        raise RuntimeError(f"Could not verify GGUF checksums at {info.sha}")
+
+
+def refresh_card(api, add, upload):
+    """Keep the published evaluation for the pinned weights. Never re-run the holdout."""
+    head = api.model_info(REPO, revision=BRANCH, files_metadata=True)
+    verify_weights(head, PINNED)
+    original = Path(api.hf_hub_download(REPO, "README.md", revision=head.sha)).read_bytes()
+    rows = [line for line in original.decode("utf-8").splitlines()
+            if line.startswith(("| eval2 | ", "| formats | ", "| challenge2 | "))]
+    if not all(any(line.startswith(f"| eval2 | {name} | ") for line in rows) for name in PINNED):
+        raise ValueError("Missing published evaluation for the pinned GGUFs")
+    card = model_card(PINNED, rows)
+    if not upload:
+        sys.stdout.buffer.write(card)
+        return
+    if original == card:
+        print("Model card is up to date.")
+        return
+    commit = api.create_commit(repo_id=REPO, revision=BRANCH, parent_commit=head.sha,
+                               operations=[add(path_in_repo="README.md", path_or_fileobj=card)],
+                               commit_message="Update Japanese GGUF usage, provenance and evaluation notes")
+    verify_weights(api.model_info(REPO, revision=commit.oid, files_metadata=True), PINNED)
+    if Path(api.hf_hub_download(REPO, "README.md", revision=commit.oid)).read_bytes() != card:
+        raise RuntimeError(f"Could not verify README.md at {commit.oid}")
+    print(f"Verified {commit.oid} at https://huggingface.co/{REPO}/tree/{BRANCH}")
 
 
 def publish(api, add, files, digests, card):
@@ -139,29 +203,36 @@ def publish(api, add, files, digests, card):
     commit = api.create_commit(repo_id=REPO, revision=BRANCH, parent_commit=head,
                                operations=operations, commit_message="Update Japanese GGUF candidate and evaluation")
     info = api.model_info(REPO, revision=commit.oid, files_metadata=True)
-    remote = {f.rfilename: f.lfs.sha256 for f in info.siblings if f.lfs}
-    if any(remote.get(k) != v for k, v in digests.items()):
-        raise RuntimeError(f"Commit {commit.oid} exists but remote checksums could not be verified")
+    verify_weights(info, digests)
     print(f"Verified {commit.oid} at https://huggingface.co/{REPO}/tree/{BRANCH}")
 
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__)
-    ap.add_argument("run", type=Path, help="local train_jp run directory")
+    ap.add_argument("run", type=Path, nargs="?", help="local train_jp run directory")
     ap.add_argument("--cli", type=Path, default=REPO_ROOT / "build/release/pf-cli")
     ap.add_argument("--challenge2", action="store_true", help="include aggregate final holdout scores")
-    ap.add_argument("--upload", action="store_true", help="publish both weights and card to develop")
+    ap.add_argument("--card-only", action="store_true", help="refresh README.md using the published scores")
+    ap.add_argument("--upload", action="store_true", help="commit to Hugging Face develop")
     args = ap.parse_args()
-    for path in [args.cli, *(args.run / n for n in NAMES.values())]:
-        if not path.is_file():
-            ap.error(f"missing file: {path}")
-    if args.upload:
+    if args.card_only:
+        if args.run or args.challenge2:
+            ap.error("--card-only uses published scores and cannot take a run or --challenge2")
+    else:
+        if not args.run:
+            ap.error("provide a local run directory or --card-only")
+        for path in [args.cli, *(args.run / n for n in NAMES.values())]:
+            if not path.is_file():
+                ap.error(f"missing file: {path}")
+    if args.upload or args.card_only:
         # Hub reads this once at import. Xet can fail with ENOENT during
         # session setup, before it receives either GGUF path (e.g. on WSL).
         os.environ.setdefault("HF_HUB_DISABLE_XET", "1")
         from huggingface_hub import HfApi, CommitOperationAdd, constants, get_token
-        if not get_token():
+        if args.upload and not get_token():
             ap.error("run 'uv run hf auth login' locally with write access to " + REPO)
+    if args.card_only:
+        return refresh_card(HfApi(token=args.upload), CommitOperationAdd, args.upload)
     with tempfile.TemporaryDirectory(dir=args.run) as temp:
         files = prepare_pair(args.run, Path(temp))
         digests = {p.name: payload_hash(p, p.stat().st_size).hex() for p in files}

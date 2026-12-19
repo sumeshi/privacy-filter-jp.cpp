@@ -1,6 +1,6 @@
 [submodule "ggml"]
 	path = ggml
 	url = https://github.com/ggml-org/ggml
-[submodule "datasets/jp-data"]
-	path = datasets/jp-data
+[submodule "jp-datasets"]
+	path = datasets
 	url = https://github.com/sumeshi/privacy-filter-jp-datasets.git

@@ -14,6 +14,46 @@ import publish_candidate as candidate
 
 
 class PublicationTests(unittest.TestCase):
+    def test_card_refresh_preserves_scores_and_never_uploads_weights(self):
+        api = Mock()
+        info = SimpleNamespace(sha="head", siblings=[
+            SimpleNamespace(rfilename=name, lfs=SimpleNamespace(sha256=digest))
+            for name, digest in candidate.PINNED.items()
+        ])
+        api.model_info.return_value = info
+        api.create_commit.return_value.oid = "new"
+        rows = [f"| {split} | {name} | 0.500 | 1/2 | 1/2 | 1/2 | 0/3 |"
+                for split in ("eval2", "challenge2") for name in candidate.PINNED]
+        with tempfile.TemporaryDirectory() as directory, patch("builtins.print"):
+            path = Path(directory) / "README.md"
+            api.hf_hub_download.return_value = path
+            path.write_text("# Old card\n" + "\n".join(rows), encoding="utf-8")
+            updated = Path(directory) / "updated.md"
+            updated.write_bytes(candidate.model_card(candidate.PINNED, rows))
+            api.hf_hub_download.side_effect = [path, updated]
+            candidate.refresh_card(api, dict, True)
+            kwargs = api.create_commit.call_args.kwargs
+            self.assertEqual((kwargs["revision"], kwargs["parent_commit"]), ("develop", "head"))
+            op, = kwargs["operations"]
+            self.assertEqual(op["path_in_repo"], "README.md")
+            content = op["path_or_fileobj"].decode("utf-8")
+            self.assertIn(candidate.MODEL["revision"], content)
+            self.assertNotIn("/docs/", content)
+            for row in rows:
+                self.assertIn(row, content)
+            api.create_commit.reset_mock()
+            api.hf_hub_download.side_effect = None
+            api.hf_hub_download.return_value = updated
+            candidate.refresh_card(api, dict, True)
+            api.hf_hub_download.return_value = path
+            path.write_text("no scores", encoding="utf-8")
+            with self.assertRaisesRegex(ValueError, "evaluation"):
+                candidate.refresh_card(api, dict, True)
+            info.siblings.pop()
+            with self.assertRaisesRegex(RuntimeError, "checksums"):
+                candidate.refresh_card(api, dict, True)
+            api.create_commit.assert_not_called()
+
     def test_upload_defaults_to_http_before_hub_import(self):
         with tempfile.TemporaryDirectory() as directory:
             run = Path(directory)

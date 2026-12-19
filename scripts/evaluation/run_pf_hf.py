@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Run a HF token-classification checkpoint over a JSONL's "text" field and
-emit predicted spans in this project's span format (see docs/finetuning-jp.md).
+emit predicted spans in this project's span format (see datasets/README.md).
 
 Two cases are handled:
   - the checkpoint's own labels already ARE our 8 target labels

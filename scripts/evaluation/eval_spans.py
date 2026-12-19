@@ -2,7 +2,7 @@
 """Score predicted spans against gold spans: precision/recall/F1 per label.
 
 Both --gold and --pred are JSONL files in this project's span format
-(see docs/finetuning-jp.md), one line per example, in the SAME order (line i
+(see datasets/README.md), one line per example, in the SAME order (line i
 of --pred is scored against line i of --gold; their "text" must match).
 
 This script is decoupled from how predictions were produced -- it doesn't

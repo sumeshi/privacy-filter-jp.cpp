@@ -2,21 +2,16 @@
 #include <windows.h>
 #include "resource.h"
 
-ID_APP DIALOGEX 0, 0, 322, 210
+ID_APP DIALOGEX 0, 0, 300, 118
 STYLE DS_SETFONT | DS_CENTER | DS_MODALFRAME | WS_POPUP | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX
 CAPTION "Privacy Filter JP"
-FONT 10, "Yu Gothic UI"
+FONT 9, "Segoe UI"
 BEGIN
-    LTEXT "日本語テキストの個人情報を *** に置き換えます。", -1, 12, 10, 298, 13
-    LTEXT "処理はこの PC 内で完結します。原稿は変更しません。", -1, 12, 24, 298, 13
-    GROUPBOX "1    日本語モデル", -1, 12, 43, 298, 61
-    LTEXT "", ID_MODEL, 22, 57, 278, 14, SS_NOPREFIX | SS_PATHELLIPSIS
-    PUSHBUTTON "Q8 をブラウザーで取得（1.64 GB）", ID_DOWNLOAD, 22, 75, 158, 19
-    PUSHBUTTON "モデルを選択…", ID_SELECT, 188, 75, 111, 19
-    GROUPBOX "2    テキストをマスク", -1, 12, 111, 298, 56
-    LTEXT "UTF-8 の .txt をここにドロップするか、ボタンで選びます。", -1, 22, 124, 278, 13
-    DEFPUSHBUTTON "ファイルを選んでマスク…", ID_MASK, 22, 140, 155, 19
-    LTEXT "保存先は原稿と同じフォルダー", -1, 184, 144, 120, 17
-    LTEXT "", ID_STATUS, 12, 174, 298, 15, SS_NOPREFIX | SS_PATHELLIPSIS
-    LTEXT "見落としや誤検出があります。共有前に必ず結果をご確認ください。", -1, 12, 189, 298, 14
+    GROUPBOX "1. Model", -1, 8, 6, 284, 51
+    PUSHBUTTON "Download recommended model (1.64 GB)", ID_DOWNLOAD, 18, 19, 168, 18
+    PUSHBUTTON "Select local Q8…", ID_SELECT, 192, 19, 90, 18
+    LTEXT "No model selected", ID_MODEL, 18, 41, 264, 11, SS_NOPREFIX | SS_PATHELLIPSIS
+    GROUPBOX "2. Mask text", -1, 8, 61, 284, 51
+    DEFPUSHBUTTON "Select file…", ID_MASK, 18, 74, 264, 18
+    LTEXT "", ID_STATUS, 18, 96, 264, 11, SS_NOPREFIX | SS_PATHELLIPSIS
 END

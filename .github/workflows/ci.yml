@@ -100,8 +100,9 @@ jobs:
       - name: Check Python tools and benchmark data
         run: |
           python3 -m unittest discover -s tests
-          python3 -m unittest discover -s datasets/jp-data/tests
-          python3 datasets/jp-data/scripts/validate_jsonl.py --strict-duplicates datasets/jp-data/generated/*.jsonl --against datasets/benchmark/*.jsonl
+          python3 -m unittest discover -s datasets/tests
+          python3 datasets/scripts/validate_jsonl.py datasets/benchmark/*.jsonl datasets/samples/*.jsonl
+          python3 datasets/scripts/validate_jsonl.py --strict-duplicates datasets/generated/*.jsonl --against datasets/benchmark/*.jsonl
       - name: Rebuild tokenizer table with CPython 3.13 (Unicode 15.1)
         run: |
           python3 src/gen_unicode.py > "$RUNNER_TEMP/unicode_data.inc"

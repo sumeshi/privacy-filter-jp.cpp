@@ -38,8 +38,8 @@ fs::path choose(HWND parent, bool weights) {
     dialog.hwndOwner = parent;
     dialog.lpstrFile = path.data();
     dialog.nMaxFile = static_cast<DWORD>(path.size());
-    dialog.lpstrTitle = weights ? L"ダウンロードした Q8 モデルを選択" : L"マスクする UTF-8 テキストを選択";
-    dialog.lpstrFilter = weights ? L"Q8 モデル (*.gguf)\0*.gguf\0" : L"テキスト (*.txt)\0*.txt\0";
+    dialog.lpstrTitle = weights ? L"Select local Q8" : L"Select file";
+    dialog.lpstrFilter = weights ? L"Q8 model (*.gguf)\0*.gguf\0" : L"UTF-8 text (*.txt)\0*.txt\0";
     dialog.Flags = OFN_EXPLORER | OFN_FILEMUSTEXIST | OFN_NOCHANGEDIR | OFN_DONTADDTORECENT;
     return GetOpenFileNameW(&dialog) ? fs::path(path.c_str()) : fs::path();
 }
@@ -84,6 +84,7 @@ struct Window {
     fs::path weights;
     File verified{nullptr, CloseHandle};
     std::future<std::wstring> job;
+    int status_control = ID_MODEL;
 
     void busy(bool active) {
         EnableWindow(GetDlgItem(hwnd, ID_MASK), !active && verified);
@@ -97,44 +98,39 @@ struct Window {
     void select_model(const fs::path & path) {
         busy(true);
         weights = path;
-        SetDlgItemTextW(hwnd, ID_MODEL, path.filename().c_str());
-        SetDlgItemTextW(hwnd, ID_STATUS, L"モデルの SHA-256 を確認中…");
+        status_control = ID_MODEL;
+        SetDlgItemTextW(hwnd, ID_STATUS, L"");
+        SetDlgItemTextW(hwnd, ID_MODEL, L"Verifying model…");
         job = std::async(std::launch::async, [this] {
             verified = verified_model(weights);
-            return std::wstring(verified ? L"モデルを確認しました。テキストを選んでください。"
-                                         : L"指定の Q8 と一致しません。再取得して選択してください。");
+            if (!verified) return std::wstring(L"Could not verify the recommended Q8 file.");
+            return L"Ready   " + weights.filename().wstring();
         });
     }
 
     void mask(const fs::path & path) {
         busy(true);
-        SetDlgItemTextW(hwnd, ID_STATUS, L"マスク処理中…");
+        status_control = ID_STATUS;
+        SetDlgItemTextW(hwnd, ID_STATUS, L"Masking…");
         job = std::async(std::launch::async, [this, path] {
             const auto error = pf::app::mask_file(path, weights);
             if (!error.empty()) return wide(error);
-            return L"保存しました　" + pf::app::output_path(path).wstring();
+            return L"Saved   " + pf::app::output_path(path).wstring();
         });
     }
 
     INT_PTR handle(UINT message, WPARAM param) {
         switch (message) {
         case WM_INITDIALOG: {
-            const auto caption = std::wstring(title) + L"   " + wide(pf::app::version) +
-                                 L"   /   Q8 " + wide(pf::app::revision).substr(0, 8);
-            SetWindowTextW(hwnd, caption.c_str());
             const auto path = pf::app::default_model({});
             std::error_code ec;
             if (fs::is_regular_file(path, ec)) select_model(path);
-            else {
-                busy(false);
-                SetDlgItemTextW(hwnd, ID_MODEL, L"初回は Q8 を取得し、ダウンロードしたファイルを選んでください。");
-                SetDlgItemTextW(hwnd, ID_STATUS, L"次回からは .exe と同じ場所の Q8 を自動で読み込みます。");
-            }
+            else busy(false);
             return TRUE;
         }
         case WM_TIMER:
             if (job.valid() && job.wait_for(std::chrono::seconds(0)) == std::future_status::ready) {
-                SetDlgItemTextW(hwnd, ID_STATUS, job.get().c_str());
+                SetDlgItemTextW(hwnd, status_control, job.get().c_str());
                 busy(false);
             }
             return TRUE;
@@ -144,7 +140,7 @@ struct Window {
             if (LOWORD(param) == ID_DOWNLOAD) {
                 const auto url = wide(pf::app::download) + L"?download=true";
                 if (reinterpret_cast<INT_PTR>(ShellExecuteW(hwnd, L"open", url.c_str(), nullptr, nullptr, SW_SHOW)) <= 32)
-                    MessageBoxW(hwnd, L"ブラウザーを開けません。配布物の案内から Q8 を取得してください。", title, MB_ICONERROR);
+                    MessageBoxW(hwnd, L"Could not open the download in your browser.", title, MB_ICONERROR);
             } else if (LOWORD(param) == ID_SELECT) {
                 auto path = choose(hwnd, true);
                 if (!path.empty()) select_model(path);
@@ -159,7 +155,7 @@ struct Window {
             if (!job.valid() && verified) {
                 if (DragQueryFileW(drop, 0xffffffff, nullptr, 0) == 1 &&
                     DragQueryFileW(drop, 0, path.data(), static_cast<UINT>(path.size()))) mask(path.c_str());
-                else SetDlgItemTextW(hwnd, ID_STATUS, L"ファイルは 1 件ずつ選んでください。");
+                else SetDlgItemTextW(hwnd, ID_STATUS, L"Drop one .txt file at a time.");
             }
             DragFinish(drop);
             return TRUE;
@@ -180,7 +176,7 @@ INT_PTR CALLBACK dialog(HWND hwnd, UINT msg, WPARAM w, LPARAM l) {
     try {
         return window->handle(msg, w);
     } catch (const std::exception &) {
-        MessageBoxW(hwnd, L"処理できませんでした。ファイルとメモリの空き容量を確認してください。", title, MB_ICONERROR);
+        MessageBoxW(hwnd, L"Could not complete the operation.", title, MB_ICONERROR);
         EndDialog(hwnd, 1);
         return TRUE;
     }
