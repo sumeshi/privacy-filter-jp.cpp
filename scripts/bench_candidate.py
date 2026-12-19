@@ -144,10 +144,13 @@ def report_validation_history(candidate):
         report("Validation loss | " + ", ".join(history))
 
 
-def compare_candidate(cli, candidate, diagnose=False):
-    """Check a local model against the pinned JP Q8 on development data only."""
-    if not candidate.is_file():
-        raise SystemExit(f"Missing candidate model: {candidate}")
+def compare_development(cli, candidates, diagnose=False):
+    """Compare local Q8s with the same baseline and report coverage losses per model."""
+    if not candidates or "current" in candidates:
+        raise ValueError("provide at least one candidate with a distinct name")
+    for path in candidates.values():
+        if not path.is_file():
+            raise SystemExit(f"Missing candidate model: {path}")
     current = verified_q8(ROOT / "runs/models", *MODELS["JP"])
     splits = benchmark_sets(holdout=False)
     records = [row for rows in splits.values() for row in rows]
@@ -158,15 +161,16 @@ def compare_candidate(cli, candidate, diagnose=False):
         return run_cli(cmd, records)
 
     raw, defaults = {}, {}
-    for name, model in (("current", current), ("candidate", candidate)):
+    for name, model in {"current": current, **candidates}.items():
         raw[name] = predict(model, "--model-only", "--threshold", "0.5")
         defaults[name] = predict(model)
     if diagnose:
-        report_validation_history(candidate)
+        for model in candidates.values():
+            report_validation_history(model)
         # Run the real CLI again: thresholding precedes name joining and structured rules.
-        zero = predict(candidate, "--threshold", "0")
+        zero = {name: predict(model, "--threshold", "0") for name, model in candidates.items()}
 
-    lost = []
+    lost = {name: [] for name in candidates}
     start = 0
     for split, gold in splits.items():
         section = slice(start, start + len(gold))
@@ -174,11 +178,19 @@ def compare_candidate(cli, candidate, diagnose=False):
         for name, pred in defaults.items():
             report(f"{split} {name} | model-only micro F1 {micro_f1(gold, raw[name][section]):.4f} | "
                    f"application defaults: {summary(gold, pred[section])}")
-        before, after = defaults["current"][section], defaults["candidate"][section]
-        if not preserves_coverage(gold, before, after):
-            lost.append(split)
-        if diagnose:
-            report(f"{split} PII characters | {coverage_changes(gold, before, after, zero[section])}")
+            if name == "current":
+                continue
+            before, after = defaults["current"][section], pred[section]
+            if not preserves_coverage(gold, before, after):
+                lost[name].append(split)
+            if diagnose:
+                report(f"{split} PII characters | {coverage_changes(gold, before, after, zero[name][section])}")
+    return lost
+
+
+def compare_candidate(cli, candidate, diagnose=False):
+    """Check a local model against the pinned JP Q8 on development data only."""
+    lost = compare_development(cli, {"candidate": candidate}, diagnose)["candidate"]
     if lost:
         raise SystemExit("Previously masked PII became visible in " + ", ".join(lost))
 

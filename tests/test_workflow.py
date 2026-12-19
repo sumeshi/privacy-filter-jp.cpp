@@ -9,7 +9,7 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 import train_jp
-from bench_candidate import (compare_candidate, compare_models, model_summary, relative_f1,
+from bench_candidate import (compare_candidate, compare_development, compare_models, model_summary, relative_f1,
                              report_validation_history, without_label)
 from eval_gguf import convert, micro_f1, preserves_coverage, run_cli, suggest
 from evaluation.eval_spans import bootstrap_f1, mask_metrics, micro_counts, score
@@ -22,6 +22,45 @@ def row(text, *ranges):
 
 
 class WorkflowTests(unittest.TestCase):
+    @patch("bench_candidate.report")
+    @patch("bench_candidate.verified_q8")
+    @patch("bench_candidate.benchmark_sets")
+    @patch("bench_candidate.run_cli")
+    def test_epochs_share_one_reference_and_track_losses_separately(self, run, sets, fetch, report):
+        first, second = row("abc", (0, 3)), row("def", (0, 3))
+        sets.return_value = {"development": [first], "context": [second]}
+        gold = [first, second]
+        run.side_effect = [gold, gold, gold, [row("abc"), second],
+                           gold, [first, row("def")], gold, gold]
+        losses = compare_development("pf-cli", {name: Path(__file__) for name in ("one", "two", "three")})
+        self.assertEqual(losses, {"one": ["development"], "two": ["context"], "three": []})
+        sets.assert_called_once_with(holdout=False)
+        fetch.assert_called_once()
+        self.assertEqual(run.call_count, 8)
+        self.assertTrue(all(call.args[1] == gold for call in run.call_args_list))
+
+    @patch("builtins.print")
+    @patch("bench_candidate.compare_development", return_value={})
+    @patch("train_jp.export_gguf")
+    def test_epoch_exports_reuse_selected_q8_and_skip_training_log_entries(self, export, compare, _):
+        with tempfile.TemporaryDirectory() as tmp:
+            selected = Path(tmp) / "privacy-filter-jp-q8.gguf"
+            folder = Path(tmp) / "model-ft-checkpoints"
+            folder.mkdir()
+            state = {"best_global_step": 20, "log_history": [
+                {"epoch": 1, "step": 10, "eval_loss": 0.2},
+                {"epoch": 1.5, "step": 15, "loss": 0.12},
+                {"epoch": 2, "step": 20, "eval_loss": 0.1},
+                {"epoch": 3, "step": 30, "eval_loss": 0.3}]}
+            (folder / "trainer_state.json").write_text(json.dumps(state), encoding="utf-8")
+            train_jp.compare_epochs("pf-cli", selected)
+            self.assertEqual([call.args[0].name for call in export.call_args_list],
+                             ["checkpoint-10", "checkpoint-30"])
+            compare.assert_called_once_with("pf-cli", {
+                "epoch 1": folder / "checkpoint-10" / selected.name,
+                "epoch 2 (best loss)": selected,
+                "epoch 3": folder / "checkpoint-30" / selected.name})
+
     @patch("bench_candidate.report")
     @patch("bench_candidate.verified_q8")
     @patch("bench_candidate.benchmark_sets")

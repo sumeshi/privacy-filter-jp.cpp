@@ -1,10 +1,13 @@
 #!/usr/bin/env python3
 """Build the Japanese training mix, train once and evaluate both GGUFs locally."""
 import argparse
+import json
+import os
 from pathlib import Path
 import shutil
 import subprocess
 import sys
+import tempfile
 
 from evaluation.eval_spans import dataset_splits
 
@@ -60,6 +63,38 @@ def prepare(out, args, paths, evaluation):
     return paths, extra
 
 
+def export_gguf(checkpoint, f16, q8):
+    run("scripts/training/convert.py", "--model", checkpoint, "--outfile", f16, "--name", "privacy-filter-jp")
+    run("scripts/training/requant_q8.py", "--in", f16, "--out", q8)
+
+
+def compare_epochs(cli, selected_q8):
+    """Report every epoch without using the development results to select weights."""
+    from bench_candidate import compare_development
+
+    checkpoints = selected_q8.parent / "model-ft-checkpoints"
+    state = json.loads((checkpoints / "trainer_state.json").read_text(encoding="utf-8"))
+    models = {}
+    for entry in state["log_history"]:
+        if "eval_loss" not in entry:
+            continue
+        step = entry["step"]
+        label = f"epoch {entry['epoch']:g}"
+        if step == state["best_global_step"]:
+            label += " (best loss)"
+            path = selected_q8
+        else:
+            checkpoint = checkpoints / f"checkpoint-{step}"
+            path = checkpoint / selected_q8.name
+            with tempfile.TemporaryDirectory(dir=checkpoints) as tmp:
+                export_gguf(checkpoint, Path(tmp) / "model-f16.gguf", path)
+        models[label] = path
+        print(f"{label} | validation loss {entry['eval_loss']:.6g} | {path}", flush=True)
+
+    for name, losses in compare_development(cli, models).items():
+        print(f"{name} | splits with newly exposed PII: {', '.join(losses) or 'none'}")
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--base-model", default="OpenMed/privacy-filter-multilingual",
@@ -73,6 +108,8 @@ def main():
     ap.add_argument("--synthetic-only", action="store_true", help="omit external data and use sample addresses")
     ap.add_argument("--context", action="store_true", help="add 1,200 public/personal pairs after splitting validation")
     ap.add_argument("--epochs", type=float, default=3)
+    ap.add_argument("--compare-epochs", action="store_true",
+                    help="keep each checkpoint and compare each epoch's Q8 with the pinned model on development data")
     ap.add_argument("--batch-size", type=int, default=8)
     ap.add_argument("--sampling", choices=["random", "group_by_length"], default="random")
     ap.add_argument("--device", default="cpu", help="GGUF evaluation backend")
@@ -97,15 +134,17 @@ def main():
     run("scripts/training/finetune_jp.py", "--base-model", local.resolve() if local.is_dir() else args.base_model,
         "--data", *paths, *(["--supplement", *extra] if extra else []),
         "--exclude-templates", *evaluation.values(), "--out", checkpoint,
-        "--epochs", args.epochs, "--lr", "1e-4",
+        "--epochs", args.epochs, "--lr", "1e-4", *(["--save-epochs"] if args.compare_epochs else []),
         "--batch-size", args.batch_size, "--max-length", 384, "--sampling", args.sampling)
 
     f16, q8 = (out / f"privacy-filter-jp-{kind}.gguf" for kind in ("f16", "q8"))
-    run("scripts/training/convert.py", "--model", checkpoint, "--outfile", f16, "--name", "privacy-filter-jp")
-    run("scripts/training/requant_q8.py", "--in", f16, "--out", q8)
+    export_gguf(checkpoint, f16, q8)
     for model in (f16, q8):
         print(f"Development / {model.name}", flush=True)
         run("scripts/eval_gguf.py", "--model", model, "--cli", args.cli.resolve(), "--device", args.device)
+    if args.compare_epochs:
+        os.environ["PF_NTHREADS"] = "3"  # Match the candidate benchmark's default.
+        compare_epochs(args.cli.resolve(), q8)
 
 
 if __name__ == "__main__":

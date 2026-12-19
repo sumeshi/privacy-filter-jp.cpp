@@ -121,6 +121,8 @@ F1 は検出範囲と種類がともに一致した場合を正解とし、見�
 
 公開済みの `holdout` は複数のモデルの比較に使用しています。同梱の学習用9,818件と照合したところ、本文の一致はどちらのデータセットも0件でした。注釈をラベルに置き換え、数字や空白、全角・半角などを揃えると、同じ文型は `holdout` に1件、Sumi に0件ありました。
 
+この照合には学習時に生成したデータが含まれていません。生成分も含めて[旧版の分割処理](https://github.com/sumeshi/privacy-filter-jp.cpp/blob/0d9a517e3f2888adf051dd3863c9c9b87a2c98c7/scripts/training_data.py)を再現すると、`holdout` 54件中6件と同じ文型が学習側に残りました。公開モデルの学習時に実際に何件重複していたかは未確認です。
+
 </details>
 
 ## ビルド
@@ -155,6 +157,8 @@ uv run scripts/bench_candidate.py --candidate runs/japanese/privacy-filter-jp-q8
 実験用の `--context` を付けると、[独自の学習データ1,200組](https://github.com/sumeshi/privacy-filter-jp-datasets/tree/8b9fae444f7a94b08d8ae290f3da3e1c01dbcb51#context-pairs) を追加します。各組には同じ日付・姓・番号を使った個人に関する文と一般向けの文が含まれます。Sumi は学習にもモデルの選択にも使いません。
 
 前回生成したファイルを再利用するには、`--reuse-data runs/japanese/data` と新しい出力先を指定します。同梱のデータは現在の `datasets` から読み込みます。データセットのバージョンを揃えて `--context` を外すと、検証用データを変えずに `context.jsonl` を除いた条件で比較できます。
+
+`--compare-epochs` を付けると、各エポックの重みと Q8 を保存し、学習終了後に開発用の180件で現行 Q8 と比較します。出力先直下のモデルは従来どおり検証損失が最小のものです。
 
 `--candidate` は、現行 Q8 と候補を開発用の180件（一般文書52件、表記ゆれ64件、文脈の検証用64件）で比較します。これまでマスクできていた個人情報が1文字でも露出するとエラーを返します。
 

@@ -177,6 +177,7 @@ def main() -> None:
     ap.add_argument("--data", nargs="+", required=True)
     ap.add_argument("--supplement", nargs="+", help="additional training data, never used for validation")
     ap.add_argument("--out", required=True)
+    ap.add_argument("--save-epochs", action="store_true", help="keep a model checkpoint after every epoch")
     ap.add_argument("--epochs", type=float, default=6.0)
     ap.add_argument("--lr", type=float, default=3e-4)
     ap.add_argument("--batch-size", type=int, default=32)
@@ -236,9 +237,9 @@ def main() -> None:
         seed=args.seed,
         train_sampling_strategy=args.sampling,
         eval_strategy="epoch" if val_rows else "no",
-        save_strategy="best" if val_rows else "no",
+        save_strategy="epoch" if args.save_epochs else ("best" if val_rows else "no"),
         save_only_model=True,
-        save_total_limit=1,
+        save_total_limit=None if args.save_epochs else 1,
         load_best_model_at_end=bool(val_rows),
         metric_for_best_model="eval_loss" if val_rows else None,
         greater_is_better=False,

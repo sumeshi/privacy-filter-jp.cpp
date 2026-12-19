@@ -120,6 +120,8 @@ We ran the same models and settings twice. The tables use the second run, which 
 
 We have used the public `holdout` split to compare multiple model versions. Neither benchmark had any text matches with the 9,818 bundled training documents. After replacing spans with labels and normalizing numbers, whitespace, case and character width, one `holdout` document and no Sumi documents shared a template with that training set.
 
+That check excludes data generated at training time. When we included generated data and reproduced the [earlier split procedure](https://github.com/sumeshi/privacy-filter-jp.cpp/blob/0d9a517e3f2888adf051dd3863c9c9b87a2c98c7/scripts/training_data.py), 6 of the 54 `holdout` documents shared a template with the training split. The exact overlap in the published model's original training run is unknown.
+
 </details>
 
 ## Build
@@ -154,6 +156,8 @@ uv run scripts/bench_candidate.py --candidate runs/japanese/privacy-filter-jp-q8
 The experimental `--context` option adds [1,200 pairs of original training examples](https://github.com/sumeshi/privacy-filter-jp-datasets/tree/8b9fae444f7a94b08d8ae290f3da3e1c01dbcb51#context-pairs) using the same date, surname or number in personal and public contexts. Training and checkpoint selection use no Sumi data.
 
 To repeat a run, use `--reuse-data runs/japanese/data` with a new output directory. The script copies the generated files and reads the bundled data from the current dataset checkout. For a control run, keep the dataset revision fixed and omit `--context` to exclude `context.jsonl` without changing the validation set.
+
+`--compare-epochs` keeps each epoch's checkpoint and Q8 and compares them with the current Q8 on 180 development documents after training. The model in the output directory still comes from the epoch with the lowest validation loss.
 
 `--candidate` compares the local model with the current JP Q8 on 180 documents covering general text (52), formatting (64) and context (64). The command exits with an error if the candidate exposes even one sensitive character that the current model masked.
 
