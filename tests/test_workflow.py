@@ -7,7 +7,7 @@ import unittest
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
-from bench_candidate import compare_models, model_summary, without_label
+from bench_candidate import compare_models, model_summary, relative_f1, without_label
 from eval_gguf import convert, micro_f1, preserves_coverage, run_cli, suggest
 from evaluation.eval_spans import bootstrap_f1, mask_metrics, micro_counts, score
 from evaluation.run_pf_hf import postprocess, remap_and_merge
@@ -19,6 +19,11 @@ def row(text, *ranges):
 
 
 class WorkflowTests(unittest.TestCase):
+    def test_relative_change_uses_the_baseline_as_denominator(self):
+        self.assertEqual(relative_f1(0.60, 0.50), "+20.0%")
+        self.assertEqual(relative_f1(0.50, 0.60), "-16.7%")
+        self.assertEqual(relative_f1(0.60, 0.00), "n/a")
+
     def test_exact_micro_f1_counts_wrong_types_boundaries_and_negatives(self):
         gold = [row("a bc de", (0, 1), (2, 4), (5, 7)), row("x")]
         pred = [row("a bc de", (0, 1), (2, 4), (5, 6)), row("x", (0, 1))]
@@ -44,7 +49,7 @@ class WorkflowTests(unittest.TestCase):
             compare_models(SimpleNamespace(holdout=False, external=Path(tmp), only=None, compare_models=tmp,
                                            cli="pf-cli", threads=3, exclude_label="private_date"))
         self.assertEqual(run.call_count, 3)
-        lines = [c.args[0] for c in report.call_args_list]
+        lines = [line for c in report.call_args_list for line in c.args[0].splitlines()]
         self.assertEqual(sum("excluding private_date" in line for line in lines), 3)
         self.assertEqual(sum("false-positive documents" in line for line in lines), 6)
         for call in run.call_args_list:

@@ -10,7 +10,7 @@ import subprocess
 import tempfile
 import time
 
-from eval_gguf import preserves_coverage, run_cli
+from eval_gguf import micro_f1, preserves_coverage, run_cli
 from evaluation.eval_spans import (bootstrap_f1, dataset_splits, load, mask_metrics,
                                    micro_counts, prf1, score, span_set)
 from evaluation.labels import OUR_LABELS
@@ -28,9 +28,11 @@ MODELS = {
 
 
 def report(message):
-    # GitHub check annotations make the comparison available without storing
-    # individual examples, model outputs or the downloaded model as artifacts.
-    print(("::notice title=Q8::" if os.getenv("GITHUB_ACTIONS") else "") + message, flush=True)
+    # Actions displays at most ten notices per step. Group metrics by split.
+    if os.getenv("GITHUB_ACTIONS"):
+        data = message.replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A")
+        message = "::notice title=Q8::" + data
+    print(message, flush=True)
 
 
 def verified_q8(folder, repo, revision, filename, digest):
@@ -86,6 +88,11 @@ def model_summary(gold, pred):
             f"complete documents {m['safe_docs']}/{m['positive_docs']}, {extra}")
 
 
+def relative_f1(jp, baseline):
+    """Compare unrounded F1 values for the same set of documents and labels."""
+    return f"{jp / baseline - 1:+.1%}" if baseline else "n/a"
+
+
 def compare_models(args):
     sets = benchmark_sets(args.holdout)
     if args.external:
@@ -100,13 +107,22 @@ def compare_models(args):
     rows = [row for path in train for row in load(path)]
     texts = {normalized_text(r["text"]) for r in rows}
     templates = set(map(template, rows))
+    audit = []
     for split, gold in sets.items():
         if not gold:
             raise ValueError(f"empty evaluation set: {split}")
         matches = sum(normalized_text(r["text"]) in texts for r in gold)
         shared = sum(template(r) in templates for r in gold)
-        report(f"{split} | {len(gold)} documents vs {len(rows)} bundled training rows: "
-               f"{matches} normalized text matches, {shared} template matches")
+        audit.append(f"{split} | {len(gold)} documents vs {len(rows)} bundled training rows: "
+                     f"{matches} normalized text matches, {shared} template matches")
+    report("\n".join(audit))
+
+    scores = {}
+
+    def summarize(name, split, gold, pred):
+        if not args.only and any(row["spans"] for row in gold):
+            scores.setdefault(split, {})[name] = micro_f1(gold, pred)
+        return f"{name} {split} | {model_summary(gold, pred)}"
 
     for name in ([args.only] if args.only else MODELS):
         path = verified_q8(args.compare_models, *MODELS[name])
@@ -114,15 +130,20 @@ def compare_models(args):
                "--model-only", "--threshold", "0.5", "--window", "4096", "--threads", str(args.threads)]
         for split, gold in sets.items():
             pred = run_cli(cmd, gold)
-            report(f"{name} {split} | {model_summary(gold, pred)}")
+            lines = [summarize(name, split, gold, pred)]
             counts = score(gold, pred)
             breakdown = ", ".join(f"{k} {c['tp']}/{c['fp']}/{c['fn']}" for k, c in sorted(counts.items()))
-            report(f"{name} {split} by label (TP/FP/FN) | {breakdown or 'none'}")
+            lines.append(f"{name} {split} by label (TP/FP/FN) | {breakdown or 'none'}")
             if args.exclude_label:
                 # Always show the full result first. Reuse exactly the same inference.
                 label = args.exclude_label
-                subset = model_summary(without_label(gold, label), without_label(pred, label))
-                report(f"{name} {split} excluding {label} | {subset}")
+                lines.append(summarize(name, f"{split} excluding {label}",
+                                       without_label(gold, label), without_label(pred, label)))
+            report("\n".join(lines))
+
+    for split, values in scores.items():
+        comparisons = [f"vs {name} {relative_f1(values['JP'], values[name])}" for name in MODELS if name != "JP"]
+        report(f"{split} | JP relative micro F1 change: {', '.join(comparisons)}")
 
 
 def main():
