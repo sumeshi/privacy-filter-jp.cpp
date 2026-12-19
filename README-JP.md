@@ -156,6 +156,8 @@ uv run scripts/bench_candidate.py --candidate runs/japanese/privacy-filter-jp-q8
 
 `--candidate` は、現行 Q8 と候補を開発用の180件（一般文書52件、表記ゆれ64件、文脈の検証用64件）で比較します。これまでマスクできていた個人情報が1文字でも露出するとエラーを返します。
 
+`--diagnose` を加えると、新たに漏れた文字と新たにマスクできた文字を種類別に集計します。漏れた文字のうち、しきい値を 0 に下げてマスクできる文字数も表示します。この診断は合否に影響しません。
+
 CPU のみで学習する場合は `--group train-cpu` を使います。比較・学習のどちらも、CLI が `build/release/pf-cli` 以外にある場合は `--cli PATH` で指定できます。
 
 ## 注意事項

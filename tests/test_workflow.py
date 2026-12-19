@@ -7,7 +7,8 @@ import unittest
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
-from bench_candidate import compare_candidate, compare_models, model_summary, relative_f1, without_label
+from bench_candidate import (compare_candidate, compare_models, model_summary, relative_f1,
+                             report_validation_history, without_label)
 from eval_gguf import convert, micro_f1, preserves_coverage, run_cli, suggest
 from evaluation.eval_spans import bootstrap_f1, mask_metrics, micro_counts, score
 from evaluation.run_pf_hf import postprocess, remap_and_merge
@@ -34,6 +35,55 @@ class WorkflowTests(unittest.TestCase):
         self.assertEqual(["--model-only" in c.args[0] for c in run.call_args_list], [True, False, True, False])
         self.assertIn("negative documents flagged 1/1", report.call_args_list[0].args[0])
         self.assertIn("negative documents flagged 0/1", report.call_args_list[1].args[0])
+
+    @patch("bench_candidate.report")
+    @patch("bench_candidate.verified_q8")
+    @patch("bench_candidate.benchmark_sets")
+    @patch("bench_candidate.run_cli")
+    def test_diagnosis_uses_gold_labels_and_keeps_the_default_gate(self, run, sets, fetch, report):
+        # Even if threshold zero recovers a loss, the candidate still fails.
+        name = "山田太郎"
+        person = row(name, (0, 4))
+        person["spans"][0]["label"] = "private_person"
+        gold = [person, row("public"), row("abc", (0, 3))]
+        sets.return_value = {"development": gold[:2], "formats": gold[2:]}
+        old = [row(name, (0, 3)), row("public"), row("abc", (0, 2))]
+        new = [row(name, (2, 4)), row("public"), row("abc", (1, 3))]
+        probe = [row(name, (1, 4)), row("public", (0, 2)), row("abc", (0, 3))]
+        run.side_effect = [gold, old, gold, new, probe]
+        with self.assertRaisesRegex(SystemExit, "visible in development, formats"):
+            compare_candidate("pf-cli", Path(__file__), diagnose=True)
+        self.assertEqual(run.call_count, 5)
+        cmd, records = run.call_args.args
+        self.assertEqual(records, gold)
+        self.assertNotIn("--model-only", cmd)
+        self.assertEqual(cmd[-2:], ["--threshold", "0"])
+        messages = [call.args[0] for call in report.call_args_list]
+        self.assertNotIn(name, "".join(messages))
+        self.assertIn("development PII characters | newly exposed 2 (private_person=2)", messages[2])
+        self.assertIn("newly protected 1 (private_person=1)", messages[2])
+        self.assertIn("covered at threshold 0: 1 (private_person=1)", messages[2])
+        self.assertIn("extra characters at threshold 0: 2", messages[2])
+        self.assertIn("formats PII characters | newly exposed 1 (private_email=1)", messages[5])
+        self.assertIn("covered at threshold 0: 1 (private_email=1)", messages[5])
+
+    @patch("bench_candidate.report")
+    def test_validation_history_is_optional_and_reports_only_loss(self, report):
+        with tempfile.TemporaryDirectory() as tmp:
+            candidate = Path(tmp) / "candidate.gguf"
+            report_validation_history(candidate)
+            report.assert_not_called()
+            path = candidate.parent / "model-ft-checkpoints" / "trainer_state.json"
+            path.parent.mkdir()
+            path.write_text(json.dumps({"best_global_step": 10, "log_history": [
+                {"step": 5, "loss": 0.2},
+                {"step": 10, "epoch": 1.0, "eval_loss": 0.13, "comment": "private"},
+                {"step": 20, "epoch": 2.0, "eval_loss": 0.17}]}), encoding="utf-8")
+            report_validation_history(candidate)
+            report.assert_called_once_with("Validation loss | epoch 1=0.13 (best), epoch 2=0.17")
+            path.write_text("incomplete", encoding="utf-8")
+            report_validation_history(candidate)
+            self.assertIn("Could not read", report.call_args.args[0])
 
     def test_relative_change_uses_the_baseline_as_denominator(self):
         self.assertEqual(relative_f1(0.60, 0.50), "+20.0%")

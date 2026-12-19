@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Compare pinned Q8 models or benchmark two CPU CLIs. Report only aggregates."""
 import argparse
+from collections import Counter
 import hashlib
 import json
 import os
@@ -11,7 +12,7 @@ import tempfile
 import time
 
 from eval_gguf import micro_f1, preserves_coverage, run_cli
-from evaluation.eval_spans import (bootstrap_f1, dataset_splits, load, mask_metrics,
+from evaluation.eval_spans import (bootstrap_f1, character_mask, dataset_splits, load, mask_metrics,
                                    micro_counts, prf1, score, span_set)
 from evaluation.labels import OUR_LABELS
 from training.training_data import normalized_text, template
@@ -96,23 +97,88 @@ def relative_f1(jp, baseline):
     return f"{jp / baseline - 1:+.1%}" if baseline else "n/a"
 
 
-def compare_candidate(cli, candidate):
+def coverage_changes(gold, current, candidate, zero):
+    """Count transitions at the same gold character positions, regardless of predicted type."""
+    exposed, protected, recovered = Counter(), Counter(), Counter()
+    for g, old, new, probe in zip(gold, current, candidate, zero, strict=True):
+        if not g["text"] == old["text"] == new["text"] == probe["text"]:
+            raise ValueError("text mismatch")
+        before, after, at_zero = map(character_mask, (old, new, probe))
+        # Gold spans are validated as non-overlapping. Predictions can overlap.
+        for span in g["spans"]:
+            label = span["label"]
+            for i in range(span["start"], span["end"]):
+                if before[i] and not after[i]:
+                    exposed[label] += 1
+                    if at_zero[i]:
+                        recovered[label] += 1
+                elif after[i] and not before[i]:
+                    protected[label] += 1
+
+    def counts(values):
+        labels = ", ".join(f"{k}={v}" for k, v in sorted(values.items()))
+        return f"{values.total()} ({labels})" if labels else "0"
+
+    extra = mask_metrics(gold, zero)["extra"]
+    return (f"newly exposed {counts(exposed)} | newly protected {counts(protected)} | "
+            f"of newly exposed, covered at threshold 0: {counts(recovered)} | "
+            f"extra characters at threshold 0: {extra}")
+
+
+def report_validation_history(candidate):
+    """Only show numeric metrics from an adjacent train_jp.py run, if present."""
+    path = candidate.parent / "model-ft-checkpoints" / "trainer_state.json"
+    if not path.is_file():
+        return
+    try:
+        state = json.loads(path.read_text(encoding="utf-8"))
+        history = []
+        for entry in state["log_history"]:
+            if "eval_loss" in entry:
+                best = " (best)" if entry["step"] == state.get("best_global_step") else ""
+                history.append(f"epoch {entry['epoch']:g}={entry['eval_loss']:.6g}{best}")
+    except (OSError, KeyError, TypeError, ValueError):
+        report("Could not read validation loss from trainer_state.json")
+        return
+    if history:
+        report("Validation loss | " + ", ".join(history))
+
+
+def compare_candidate(cli, candidate, diagnose=False):
     """Check a local model against the pinned JP Q8 on development data only."""
     if not candidate.is_file():
         raise SystemExit(f"Missing candidate model: {candidate}")
     current = verified_q8(ROOT / "runs/models", *MODELS["JP"])
+    splits = benchmark_sets(holdout=False)
+    records = [row for rows in splits.values() for row in rows]
+
+    # JSONL records are independent. Load each model once per setting across all splits.
+    def predict(model, *flags):
+        cmd = [cli, "classify", "--model", str(model), "--jsonl", "--device", "cpu", *flags]
+        return run_cli(cmd, records)
+
+    raw, defaults = {}, {}
+    for name, model in (("current", current), ("candidate", candidate)):
+        raw[name] = predict(model, "--model-only", "--threshold", "0.5")
+        defaults[name] = predict(model)
+    if diagnose:
+        report_validation_history(candidate)
+        # Run the real CLI again: thresholding precedes name joining and structured rules.
+        zero = predict(candidate, "--threshold", "0")
+
     lost = []
-    for split, gold in benchmark_sets(holdout=False).items():
-        predictions = []
-        for name, model in (("current", current), ("candidate", candidate)):
-            cmd = [cli, "classify", "--model", str(model), "--jsonl", "--device", "cpu"]
-            raw = run_cli(cmd + ["--model-only", "--threshold", "0.5"], gold)
-            pred = run_cli(cmd, gold)
-            predictions.append(pred)
-            report(f"{split} {name} | model-only micro F1 {micro_f1(gold, raw):.4f} | "
-                   f"application defaults: {summary(gold, pred)}")
-        if not preserves_coverage(gold, *predictions):
+    start = 0
+    for split, gold in splits.items():
+        section = slice(start, start + len(gold))
+        start = section.stop
+        for name, pred in defaults.items():
+            report(f"{split} {name} | model-only micro F1 {micro_f1(gold, raw[name][section]):.4f} | "
+                   f"application defaults: {summary(gold, pred[section])}")
+        before, after = defaults["current"][section], defaults["candidate"][section]
+        if not preserves_coverage(gold, before, after):
             lost.append(split)
+        if diagnose:
+            report(f"{split} PII characters | {coverage_changes(gold, before, after, zero[section])}")
     if lost:
         raise SystemExit("Previously masked PII became visible in " + ", ".join(lost))
 
@@ -175,6 +241,8 @@ def main():
     ap.add_argument("--compare-models", type=Path, metavar="DIR",
                     help="compare pinned Q8s with --model-only and a fixed threshold of 0.5")
     ap.add_argument("--candidate", type=Path, metavar="GGUF", help="check a local model against the pinned JP Q8")
+    ap.add_argument("--diagnose", action="store_true",
+                    help="with --candidate, inspect validation loss and masking changes by label at defaults and threshold 0")
     ap.add_argument("--only", choices=MODELS, help="run one model of the comparison")
     ap.add_argument("--external", type=Path, metavar="DIR", help="also compare on each JSONL file in DIR")
     ap.add_argument("--exclude-label", choices=sorted(OUR_LABELS),
@@ -194,7 +262,9 @@ def main():
         if any((args.model, args.baseline, args.compare_models, args.external, args.only,
                 args.exclude_label, args.holdout, args.model_only)):
             ap.error("--candidate uses fixed settings and only the local development splits")
-        return compare_candidate(args.cli, args.candidate)
+        return compare_candidate(args.cli, args.candidate, args.diagnose)
+    if args.diagnose:
+        ap.error("--diagnose requires --candidate")
     if args.compare_models:
         if args.model or args.baseline:
             ap.error("--compare-models cannot be combined with --model or --baseline")

@@ -155,6 +155,8 @@ uv run scripts/bench_candidate.py --candidate runs/japanese/privacy-filter-jp-q8
 
 `--candidate` compares the local model with the current JP Q8 on 180 documents covering general text (52), formatting (64) and context (64). The command exits with an error if the candidate exposes even one sensitive character that the current model masked.
 
+Add `--diagnose` to count newly exposed and newly masked characters by label. It also shows how many newly exposed characters the candidate masks at a threshold of 0. This diagnostic does not affect the pass or fail result.
+
 For CPU-only training, use `--group train-cpu`. Both scripts accept `--cli PATH` if your executable is outside `build/release/pf-cli`.
 
 ## Limitations
