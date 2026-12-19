@@ -6,6 +6,10 @@ on:
   pull_request:
   workflow_dispatch:
     inputs:
+      compare:
+        description: Compare OpenAI, OpenMed and Japanese Q8 models
+        type: boolean
+        default: false
       q8:
         description: Benchmark the pinned Japanese Q8 on develop
         type: boolean
@@ -24,6 +28,24 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  compare:
+    if: github.ref == 'refs/heads/develop' && (inputs.compare || contains(github.event.head_commit.message, '[compare]'))
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+          persist-credentials: false
+      - run: cmake --preset release && cmake --build --preset release --target pf-cli -j4
+      - name: Compare the three verified Q8s
+        env:
+          HOLDOUT: ${{ inputs.holdout || contains(github.event.head_commit.message, '[holdout]') }}
+        run: |
+          opts=()
+          if [[ "$HOLDOUT" == true ]]; then opts+=(--challenge2); fi
+          python3 scripts/bench_candidate.py --compare-models "$RUNNER_TEMP/models" "${opts[@]}"
+
   # Opt-in only. Public model, read-only checkout, no secrets or prediction artifacts.
   q8:
     if: github.ref == 'refs/heads/develop' && (inputs.q8 || contains(github.event.head_commit.message, '[q8]'))
