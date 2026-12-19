@@ -48,7 +48,7 @@ class WorkflowTests(unittest.TestCase):
             self.assertEqual(call.args[0].name, call.args[2])
         messages = [c.args[0] for c in report.call_args_list]
         combined = next(m for m in messages if m.startswith("combined "))
-        self.assertIn("pinned model | TP 1, FP 0, FN 0", combined)
+        self.assertIn("JP model | TP 1, FP 0, FN 0", combined)
         self.assertIn("missed characters 1/2", combined)
         self.assertIn("newly exposed 1 (private_email=1) | newly protected 1 (private_email=1)", combined)
         self.assertNotIn("threshold 0", combined)
@@ -176,6 +176,24 @@ class WorkflowTests(unittest.TestCase):
         negatives = model_summary(gold[1:], pred[1:])
         self.assertIn("false-positive documents 1/1", negatives)
         self.assertNotIn("F1", negatives)
+
+    @patch("bench_candidate.report")
+    @patch("bench_candidate.run_cli")
+    @patch("bench_candidate.verified_q8")
+    def test_external_benchmark_can_target_the_public_release(self, fetch, run, report):
+        run.side_effect = lambda cmd, rows: rows
+        with tempfile.TemporaryDirectory() as tmp, patch("bench_candidate.benchmark_sets", return_value={}):
+            folder = Path(tmp)
+            (folder / "sample.jsonl").write_text(json.dumps(row("public")), encoding="utf-8")
+            compare_models(SimpleNamespace(holdout=False, external=folder, only="20260703.5",
+                                           compare_models=folder, cli="pf-cli", threads=3, exclude_label=None))
+            fetch.assert_called_once()
+            cache, _, rev, _, digest = fetch.call_args.args
+            self.assertEqual(cache, folder / rev)
+            self.assertTrue(rev.startswith("0c21b7fb") and digest.startswith("de949951"))
+        run.assert_called_once()
+        self.assertIn("--model-only", run.call_args.args[0])
+        self.assertIn("20260703.5", report.call_args.args[0])
 
     @patch("bench_candidate.report")
     @patch("bench_candidate.run_cli")

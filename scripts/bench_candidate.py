@@ -60,6 +60,13 @@ def verified_q8(folder, repo, revision, filename, digest):
     return path
 
 
+def jp_revision(folder, name):
+    repo, revision, filename, digest = MODELS["JP"]
+    if name != "JP":
+        revision, digest = JP_HISTORY[name]
+    return verified_q8(folder / revision, repo, revision, filename, digest)
+
+
 def benchmark_sets(holdout):
     _, splits = dataset_splits()
     names = ["development", "formats", "context"]
@@ -238,7 +245,10 @@ def compare_models(args):
         return f"{name} {split} | {model_summary(gold, pred)}"
 
     for name in ([args.only] if args.only else MODELS):
-        path = verified_q8(args.compare_models, *MODELS[name])
+        if name in JP_HISTORY:
+            path = jp_revision(args.compare_models, name)
+        else:
+            path = verified_q8(args.compare_models, *MODELS[name])
         cmd = [args.cli, "classify", "--model", str(path), "--jsonl", "--device", "cpu",
                "--model-only", "--threshold", "0.5", "--window", "4096", "--threads", str(args.threads)]
         for split, gold in sets.items():
@@ -288,11 +298,9 @@ def time_inference(commands, records, holdout, rounds, threads):
 
 def compare_revisions(args):
     """Compare earlier Japanese Q8 releases with the pinned model under one CLI."""
-    repo, revision, filename, digest = MODELS["JP"]
-    pins = {**JP_HISTORY, "pinned": (revision, digest)}
     commands = {}
-    for name, (rev, sha256) in pins.items():
-        path = verified_q8(args.compare_revisions / rev, repo, rev, filename, sha256)
+    for name in [*JP_HISTORY, "JP"]:
+        path = jp_revision(args.compare_revisions, name)
         commands[name] = [args.cli, "classify", "--model", str(path), "--jsonl", "--device", "cpu"]
 
     sets = benchmark_sets(args.holdout)
@@ -308,9 +316,9 @@ def compare_revisions(args):
             pred = defaults[name][section]
             lines.append(f"{split} {name} model | {model_summary(gold, raw[name][section])}")
             lines.append(f"{split} {name} app | {summary(gold, pred)}")
-            if name != "pinned":
-                delta = coverage_changes(gold, pred, defaults["pinned"][section])
-                lines.append(f"{split} {name} to pinned | {delta}")
+            if name != "JP":
+                delta = coverage_changes(gold, pred, defaults["JP"][section])
+                lines.append(f"{split} {name} to JP | {delta}")
         report("\n".join(lines))
 
     describe("combined", records, slice(0, len(records)))
@@ -333,7 +341,7 @@ def main():
     ap.add_argument("--candidate", type=Path, metavar="GGUF", help="check a local model against the pinned JP Q8")
     ap.add_argument("--diagnose", action="store_true",
                     help="with --candidate, inspect validation loss and masking changes by label at defaults and threshold 0")
-    ap.add_argument("--only", choices=MODELS, help="run one model of the comparison")
+    ap.add_argument("--only", choices=[*MODELS, *JP_HISTORY], help="compare a single model or a historical JP Q8")
     ap.add_argument("--external", type=Path, metavar="DIR", help="also compare on each JSONL file in DIR")
     ap.add_argument("--exclude-label", choices=sorted(OUR_LABELS),
                     help="also score the same predictions without this label in either gold or predictions")

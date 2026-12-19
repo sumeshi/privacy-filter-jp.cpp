@@ -7,7 +7,7 @@ on:
   workflow_dispatch:
     inputs:
       compare:
-        description: Compare OpenAI, OpenMed and Japanese Q8 models
+        description: Compare Q8 models (OpenAI, OpenMed and JP, or JP releases with revisions enabled)
         type: boolean
         default: false
       q8:
@@ -39,7 +39,9 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        model: [OpenAI, OpenMed, JP]
+        model: >-
+          ${{ (inputs.revisions || contains(github.event.head_commit.message, '[revisions]'))
+              && fromJSON('["20260703.5", "JP"]') || fromJSON('["OpenAI", "OpenMed", "JP"]') }}
     steps:
       - uses: actions/checkout@v4
         with:
