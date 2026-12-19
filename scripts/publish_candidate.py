@@ -137,16 +137,23 @@ A full Hugging Face commit ID pins a specific version.
 
 ## Japanese evaluation
 
-We evaluated the models on [Privacy Filter JP Datasets v1](https://github.com/sumeshi/privacy-filter-jp-datasets/tree/969269ee10bef05c9294461fd4d21420b52c6b3e/benchmark/v1)
-using the default CPU masking settings. A document counts as complete when every annotated character is masked.
+The [Q8 comparison](https://github.com/sumeshi/privacy-filter-jp.cpp/tree/develop#evaluation) reports exact-match micro F1
+for OpenAI, OpenMed and Privacy Filter JP on two Japanese benchmarks, [Privacy Filter JP Datasets v1](https://github.com/sumeshi/privacy-filter-jp-datasets/tree/14e8b1c0f62316b4aecc12345f7a9fb914046baf/benchmark/v1)
+and [Sumi](https://huggingface.co/datasets/NagaYu/sumi-ja-pii-corpus/tree/c7cc4536f00d78d00504c33ea14cc74931764014).
+All three use a threshold of 0.5 with structured detection disabled.
+
+### Application defaults
+
+The counts below use the default CPU masking settings on Privacy Filter JP Datasets v1, including structured detection.
+A document counts as complete when every annotated character is masked.
 The document count excludes records with nothing to mask.
 
 | Split | File | Complete documents | Sensitive characters missed | Other characters masked |
 | --- | --- | ---: | ---: | ---: |
 {scores}
 
-See the [Q8 comparison](https://github.com/sumeshi/privacy-filter-jp.cpp/tree/develop#evaluation) for OpenAI and OpenMed results.
-The examples are fictional. The model can miss personal information or mask unrelated text.
+Both benchmarks use synthetic personal information. The public v1 holdout has been used to compare multiple
+model versions. Performance on real documents may differ.
 
 ## SHA-256
 
@@ -214,7 +221,7 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("run", type=Path, nargs="?", help="local train_jp run directory")
     ap.add_argument("--cli", type=Path, default=REPO_ROOT / "build/release/pf-cli")
-    ap.add_argument("--holdout", action="store_true", help="include aggregate final holdout scores")
+    ap.add_argument("--holdout", action="store_true", help="include aggregate v1 holdout scores")
     ap.add_argument("--card-only", action="store_true", help="refresh README.md using the published scores")
     ap.add_argument("--upload", action="store_true", help="commit to Hugging Face develop")
     args = ap.parse_args()

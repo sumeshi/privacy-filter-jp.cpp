@@ -40,6 +40,9 @@ class PublicationTests(unittest.TestCase):
             self.assertEqual(op["path_in_repo"], "README.md")
             content = op["path_or_fileobj"].decode("utf-8")
             self.assertIn(candidate.MODEL["revision"], content)
+            self.assertIn("Sumi", content)
+            self.assertIn("exact-match micro F1", content)
+            self.assertIn("Application defaults", content)
             self.assertNotIn("/docs/", content)
             for row in rows:
                 self.assertIn(row, content)
