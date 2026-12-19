@@ -35,8 +35,13 @@ def prepare(out, args, paths, evaluation):
             *(docs_args if kind == "docs" else []))
         paths.append(path)
 
-    run(DATA / "scripts/validate_jsonl.py", *paths, "--against", *evaluation.values())
-    return paths
+    extra = []
+    if args.context:
+        path = out / "context.jsonl"
+        run(DATA / "scripts/gen_synthetic_records_jp.py", "--context", "-n", 2400, "--seed", 17, "--out", path)
+        extra.append(path)
+    run(DATA / "scripts/validate_jsonl.py", *paths, *extra, "--against", *evaluation.values())
+    return paths, extra
 
 
 def main():
@@ -48,6 +53,7 @@ def main():
     ap.add_argument("--ken-all", type=Path, help="local Japan Post UTF-8 CSV")
     ap.add_argument("--stockmark", type=Path, help="local Stockmark ner.json")
     ap.add_argument("--synthetic-only", action="store_true", help="omit external data and use sample addresses")
+    ap.add_argument("--context", action="store_true", help="add 1,200 public/personal pairs after splitting validation")
     ap.add_argument("--epochs", type=float, default=3)
     ap.add_argument("--batch-size", type=int, default=8)
     ap.add_argument("--sampling", choices=["random", "group_by_length"], default="random")
@@ -64,11 +70,12 @@ def main():
         ap.error("initialize the datasets submodule")
     train, evaluation = dataset_splits(DATA)
     out.mkdir(parents=True)
-    paths = prepare(out / "data", args, train, evaluation)
+    paths, extra = prepare(out / "data", args, train, evaluation)
     checkpoint = out / "model-ft"
     local = Path(args.base_model)
     run("scripts/training/finetune_jp.py", "--base-model", local.resolve() if local.is_dir() else args.base_model,
-        "--data", *paths, "--exclude-templates", *evaluation.values(), "--out", checkpoint,
+        "--data", *paths, *(["--supplement", *extra] if extra else []),
+        "--exclude-templates", *evaluation.values(), "--out", checkpoint,
         "--epochs", args.epochs, "--lr", "1e-4",
         "--batch-size", args.batch_size, "--max-length", 384, "--sampling", args.sampling)
 

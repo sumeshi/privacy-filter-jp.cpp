@@ -31,7 +31,7 @@ from transformers import (
     set_seed,
 )
 
-from training_data import exclude_templates, load_training_rows, split_rows
+from training_data import add_supplement, exclude_templates, load_training_rows, split_rows
 
 NEW_CATEGORIES = [
     "account_number",
@@ -175,6 +175,7 @@ def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--base-model", default="OpenMed/privacy-filter-multilingual")
     ap.add_argument("--data", nargs="+", required=True)
+    ap.add_argument("--supplement", nargs="+", help="additional training data, never used for validation")
     ap.add_argument("--out", required=True)
     ap.add_argument("--epochs", type=float, default=6.0)
     ap.add_argument("--lr", type=float, default=3e-4)
@@ -206,7 +207,10 @@ def main() -> None:
         rows = exclude_templates(rows, args.exclude_templates)
         print(f"excluded {before - len(rows)} benchmark template matches", file=sys.stderr)
     train_rows, val_rows = split_rows(rows, args.val_fraction, args.seed, args.split == "template")
-    print(f"unique: {len(rows)}  train: {len(train_rows)}  val: {len(val_rows)}", file=sys.stderr)
+    if args.supplement:
+        extra = load_training_rows(args.supplement, 0)
+        train_rows = add_supplement(train_rows, val_rows, extra, args.exclude_templates or [], args.seed)
+    print(f"train: {len(train_rows)}  val: {len(val_rows)}", file=sys.stderr)
 
     set_seed(args.seed)
     bf16 = torch.cuda.is_available() and torch.cuda.is_bf16_supported()
@@ -232,7 +236,12 @@ def main() -> None:
         seed=args.seed,
         train_sampling_strategy=args.sampling,
         eval_strategy="epoch" if val_rows else "no",
-        save_strategy="no",
+        save_strategy="best" if val_rows else "no",
+        save_only_model=True,
+        save_total_limit=1,
+        load_best_model_at_end=bool(val_rows),
+        metric_for_best_model="eval_loss" if val_rows else None,
+        greater_is_better=False,
         logging_steps=20,
         bf16=bf16,
         report_to=[],
@@ -248,7 +257,10 @@ def main() -> None:
         processing_class=tokenizer,
     )
     trainer.train()
-
+    trainer.save_state()
+    if val_rows:
+        print(f"best validation loss: {trainer.state.best_metric} at step {trainer.state.best_global_step}",
+              file=sys.stderr)
     model.save_pretrained(args.out)
     tokenizer.save_pretrained(args.out)
     print(f"saved fine-tuned checkpoint to {args.out}", file=sys.stderr)

@@ -54,7 +54,7 @@ def verified_q8(folder, repo, revision, filename, digest):
 
 def benchmark_sets(holdout):
     _, splits = dataset_splits()
-    names = ["development", "formats"]
+    names = ["development", "formats", "context"]
     if holdout:
         names.append("holdout")
     return {name: load(splits[name]) for name in names}
@@ -62,9 +62,12 @@ def benchmark_sets(holdout):
 
 def summary(gold, pred):
     m = mask_metrics(gold, pred)
+    flagged = sum(not g["spans"] and bool(p["spans"]) for g, p in zip(gold, pred, strict=True))
+    negatives = len(gold) - m["positive_docs"]
     return (f"complete documents {m['safe_docs']}/{m['positive_docs']}, "
             f"missed characters {m['pii'] - m['covered']}/{m['pii']}, "
-            f"extra characters {m['extra']}/{m['other']}")
+            f"extra characters {m['extra']}/{m['other']}" +
+            (f", negative documents flagged {flagged}/{negatives}" if negatives else ""))
 
 
 def without_label(rows, label):
@@ -91,6 +94,27 @@ def model_summary(gold, pred):
 def relative_f1(jp, baseline):
     """Compare unrounded F1 values for the same set of documents and labels."""
     return f"{jp / baseline - 1:+.1%}" if baseline else "n/a"
+
+
+def compare_candidate(cli, candidate):
+    """Check a local model against the pinned JP Q8 on development data only."""
+    if not candidate.is_file():
+        raise SystemExit(f"Missing candidate model: {candidate}")
+    current = verified_q8(ROOT / "runs/models", *MODELS["JP"])
+    lost = []
+    for split, gold in benchmark_sets(holdout=False).items():
+        predictions = []
+        for name, model in (("current", current), ("candidate", candidate)):
+            cmd = [cli, "classify", "--model", str(model), "--jsonl", "--device", "cpu"]
+            raw = run_cli(cmd + ["--model-only", "--threshold", "0.5"], gold)
+            pred = run_cli(cmd, gold)
+            predictions.append(pred)
+            report(f"{split} {name} | model-only micro F1 {micro_f1(gold, raw):.4f} | "
+                   f"application defaults: {summary(gold, pred)}")
+        if not preserves_coverage(gold, *predictions):
+            lost.append(split)
+    if lost:
+        raise SystemExit("Previously masked PII became visible in " + ", ".join(lost))
 
 
 def compare_models(args):
@@ -150,6 +174,7 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--compare-models", type=Path, metavar="DIR",
                     help="compare pinned Q8s with --model-only and a fixed threshold of 0.5")
+    ap.add_argument("--candidate", type=Path, metavar="GGUF", help="check a local model against the pinned JP Q8")
     ap.add_argument("--only", choices=MODELS, help="run one model of the comparison")
     ap.add_argument("--external", type=Path, metavar="DIR", help="also compare on each JSONL file in DIR")
     ap.add_argument("--exclude-label", choices=sorted(OUR_LABELS),
@@ -165,6 +190,11 @@ def main():
     if args.rounds < 1 or args.threads < 1:
         ap.error("rounds and threads must be positive")
     os.environ["PF_NTHREADS"] = str(args.threads)
+    if args.candidate:
+        if any((args.model, args.baseline, args.compare_models, args.external, args.only,
+                args.exclude_label, args.holdout, args.model_only)):
+            ap.error("--candidate uses fixed settings and only the local development splits")
+        return compare_candidate(args.cli, args.candidate)
     if args.compare_models:
         if args.model or args.baseline:
             ap.error("--compare-models cannot be combined with --model or --baseline")
@@ -172,7 +202,7 @@ def main():
     if args.external or args.only or args.exclude_label:
         ap.error("--external, --only and --exclude-label require --compare-models")
     if not args.model:
-        ap.error("provide --compare-models DIR or --model FILE")
+        ap.error("provide --compare-models DIR, --candidate GGUF or --model FILE")
     flags = ["classify", "--model", args.model, "--device", "cpu", "--jsonl"]
     if args.model_only:
         flags.append("--model-only")
@@ -180,7 +210,7 @@ def main():
     if args.baseline:
         commands["baseline"] = [args.baseline, *flags]
     sets = benchmark_sets(args.holdout)
-    records = sets["development"] + sets["formats"]
+    records = [row for key, rows in sets.items() if key != "holdout" for row in rows]
     times = {k: [] for k in commands}
     results = {}
     for cmd in commands.values():

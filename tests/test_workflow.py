@@ -7,11 +7,11 @@ import unittest
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
-from bench_candidate import compare_models, model_summary, relative_f1, without_label
+from bench_candidate import compare_candidate, compare_models, model_summary, relative_f1, without_label
 from eval_gguf import convert, micro_f1, preserves_coverage, run_cli, suggest
 from evaluation.eval_spans import bootstrap_f1, mask_metrics, micro_counts, score
 from evaluation.run_pf_hf import postprocess, remap_and_merge
-from training.training_data import exclude_templates, load_training_rows, split_rows, template
+from training.training_data import add_supplement, exclude_templates, load_training_rows, split_rows, template
 
 
 def row(text, *ranges):
@@ -19,6 +19,22 @@ def row(text, *ranges):
 
 
 class WorkflowTests(unittest.TestCase):
+    @patch("bench_candidate.report")
+    @patch("bench_candidate.verified_q8")
+    @patch("bench_candidate.benchmark_sets")
+    @patch("bench_candidate.run_cli")
+    def test_candidate_cannot_trade_an_existing_mask_for_a_new_one(self, run, sets, fetch, report):
+        gold = [row("a b", (0, 1), (2, 3)), row("public")]
+        sets.return_value = {"context": gold}
+        run.side_effect = [gold, [row("a b", (0, 1)), row("public", (1, 2))],
+                           gold, [row("a b", (2, 3)), row("public")]]
+        with self.assertRaisesRegex(SystemExit, "visible in context"):
+            compare_candidate("pf-cli", Path(__file__))
+        sets.assert_called_once_with(holdout=False)
+        self.assertEqual(["--model-only" in c.args[0] for c in run.call_args_list], [True, False, True, False])
+        self.assertIn("negative documents flagged 1/1", report.call_args_list[0].args[0])
+        self.assertIn("negative documents flagged 0/1", report.call_args_list[1].args[0])
+
     def test_relative_change_uses_the_baseline_as_denominator(self):
         self.assertEqual(relative_f1(0.60, 0.50), "+20.0%")
         self.assertEqual(relative_f1(0.50, 0.60), "-16.7%")
@@ -155,3 +171,18 @@ class WorkflowTests(unittest.TestCase):
             path.write_text("\n".join(map(json.dumps, rows + [row("太郎")])), encoding="utf-8")
             with self.assertRaises(ValueError):
                 load_training_rows([path], 0)
+
+    def test_supplement_does_not_change_validation(self):
+        train = [row("original")]
+        val = [row("窓口：甲", (3, 4))]
+        extra = [row("休業は6月"), row("来店は6月", (3, 5))]
+        self.assertCountEqual(add_supplement(train, val, extra, [], 42), train + extra)
+        self.assertEqual(val, [row("窓口：甲", (3, 4))])
+        for duplicate in (row("ORIGINAL"), row("窓口:乙", (3, 4))):
+            with self.assertRaisesRegex(ValueError, "validation"):
+                add_supplement(train, val, extra + [duplicate], [], 42)
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "held.jsonl"
+            path.write_text(json.dumps(row("休業は8月")), encoding="utf-8")
+            with self.assertRaisesRegex(ValueError, "benchmark"):
+                add_supplement(train, val, extra, [path], 42)

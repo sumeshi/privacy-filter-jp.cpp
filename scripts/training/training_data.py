@@ -60,6 +60,19 @@ def exclude_templates(rows: list[dict], benchmarks: list[str]) -> list[dict]:
     return [row for row in rows if normalized_text(row["text"]) not in texts and template(row) not in reserved]
 
 
+def add_supplement(train, validation, extra, benchmarks, seed):
+    """Keep the control run's validation split fixed and the training pairs intact."""
+    texts = {normalized_text(row["text"]) for row in train + validation}
+    reserved = {template(row) for row in validation}
+    if len(exclude_templates(extra, benchmarks)) != len(extra):
+        raise ValueError("supplement overlaps benchmark data")
+    if any(normalized_text(row["text"]) in texts or template(row) in reserved for row in extra):
+        raise ValueError("supplement duplicates existing text or a validation template")
+    combined = train + extra
+    random.Random(seed).shuffle(combined)
+    return combined
+
+
 def split_rows(rows: list[dict], fraction: float, seed: int, by_template=True):
     if not rows or not 0 <= fraction < 1:
         raise ValueError("need nonempty training data and 0 <= val-fraction < 1")
