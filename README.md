@@ -147,11 +147,13 @@ uv run scripts/bench_candidate.py --compare-models runs/models --holdout --exter
 Fine-tune the OpenMed model and export the checkpoint with the lowest validation loss to F16 and Q8. Choose a new directory for `--out`.
 
 ```sh
-uv run --group train scripts/train_jp.py --out runs/japanese --context
+uv run --group train scripts/train_jp.py --out runs/japanese
 uv run scripts/bench_candidate.py --candidate runs/japanese/privacy-filter-jp-q8.gguf
 ```
 
-`--context` adds [1,200 pairs of original training examples](https://github.com/sumeshi/privacy-filter-jp-datasets/tree/8b9fae444f7a94b08d8ae290f3da3e1c01dbcb51#context-pairs) using the same date, surname or number in personal and public contexts. Runs with and without this option share the same validation set. Training and checkpoint selection use no Sumi data.
+The experimental `--context` option adds [1,200 pairs of original training examples](https://github.com/sumeshi/privacy-filter-jp-datasets/tree/8b9fae444f7a94b08d8ae290f3da3e1c01dbcb51#context-pairs) using the same date, surname or number in personal and public contexts. Training and checkpoint selection use no Sumi data.
+
+To repeat a run, use `--reuse-data runs/japanese/data` with a new output directory. The script copies the generated files and reads the bundled data from the current dataset checkout. For a control run, keep the dataset revision fixed and omit `--context` to exclude `context.jsonl` without changing the validation set.
 
 `--candidate` compares the local model with the current JP Q8 on 180 documents covering general text (52), formatting (64) and context (64). The command exits with an error if the candidate exposes even one sensitive character that the current model masked.
 

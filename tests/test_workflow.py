@@ -3,10 +3,12 @@ import json
 from pathlib import Path
 import sys
 import tempfile
+from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
+import train_jp
 from bench_candidate import (compare_candidate, compare_models, model_summary, relative_f1,
                              report_validation_history, without_label)
 from eval_gguf import convert, micro_f1, preserves_coverage, run_cli, suggest
@@ -107,7 +109,6 @@ class WorkflowTests(unittest.TestCase):
     @patch("bench_candidate.run_cli")
     @patch("bench_candidate.verified_q8")
     def test_fixed_q8_comparison(self, fetch, run, report):
-        from types import SimpleNamespace
         run.side_effect = lambda cmd, rows: rows
         with tempfile.TemporaryDirectory() as tmp, patch("bench_candidate.benchmark_sets", return_value={}):
             path = Path(tmp) / "example.jsonl"
@@ -221,6 +222,43 @@ class WorkflowTests(unittest.TestCase):
             path.write_text("\n".join(map(json.dumps, rows + [row("太郎")])), encoding="utf-8")
             with self.assertRaises(ValueError):
                 load_training_rows([path], 0)
+
+    @patch("train_jp.run")
+    def test_reuse_data_copies_only_selected_files_in_training_order(self, run):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            source = root / "previous" / "data"
+            source.mkdir(parents=True)
+            names = ["synthetic_address_jp.jsonl", "stockmark_ner_jp.jsonl"]
+            names += [f"synthetic_{kind}_jp.jsonl" for kind in
+                      ("phone_id", "person", "negative", "docs", "log_pii", "records")]
+            for name in [*reversed(names), "context.jsonl", "unrelated.jsonl"]:
+                (source / name).write_bytes((json.dumps(row(name)) + "\r\n").encode())
+            for context in (False, True):
+                args = SimpleNamespace(reuse_data=source, synthetic_only=False, stockmark=None,
+                                       ken_all=None, context=context)
+                out = root / ("with" if context else "without") / "data"
+                base = [root / "train.jsonl"]
+                evaluation = {"development": root / "development.jsonl"}
+                paths, extra = train_jp.prepare(out, args, base, evaluation)
+                self.assertEqual(paths, [*base, *(out / name for name in names)])
+                self.assertEqual(extra, [out / "context.jsonl"] if context else [])
+                self.assertCountEqual(out.iterdir(), [*paths[1:], *extra])
+                for copy in out.iterdir():
+                    self.assertEqual(copy.read_bytes(), (source / copy.name).read_bytes())
+                run.assert_called_once_with(train_jp.DATA / "scripts/validate_jsonl.py",
+                                            *paths, *extra, "--against", *evaluation.values())
+                run.reset_mock()
+
+    @patch("train_jp.run")
+    def test_missing_reuse_input_cannot_trigger_regeneration(self, run):
+        with tempfile.TemporaryDirectory() as folder:
+            args = SimpleNamespace(reuse_data=Path(folder), synthetic_only=True, context=False)
+            out = Path(folder) / "new"
+            with self.assertRaisesRegex(SystemExit, "synthetic_phone_id_jp.jsonl"):
+                train_jp.prepare(out / "data", args, [], {})
+            self.assertFalse(out.exists())
+            run.assert_not_called()
 
     def test_supplement_does_not_change_validation(self):
         train = [row("original")]

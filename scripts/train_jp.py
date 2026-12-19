@@ -2,6 +2,7 @@
 """Build the Japanese training mix, train once and evaluate both GGUFs locally."""
 import argparse
 from pathlib import Path
+import shutil
 import subprocess
 import sys
 
@@ -17,29 +18,44 @@ def run(script, *args):
 
 
 def prepare(out, args, paths, evaluation):
-    out.mkdir()
+    # Use the same filenames and input order when replaying a saved data directory.
+    generators = {}
     docs_args = []
     if not args.synthetic_only:
         address = out / "synthetic_address_jp.jsonl"
         stockmark = out / "stockmark_ner_jp.jsonl"
-        run(DATA / "scripts/gen_synthetic_address_jp.py", "-n", 4000, "--seed", 3, "--out", address,
-            *(["--ken-all", args.ken_all.resolve()] if args.ken_all else []))
-        run(DATA / "scripts/convert_stockmark_ner.py", "--require-entity", "--out", stockmark,
-            *(["--input", args.stockmark.resolve()] if args.stockmark else []))
-        paths.extend([address, stockmark])
+        generators[address] = ("gen_synthetic_address_jp.py", "-n", 4000, "--seed", 3,
+                               *(["--ken-all", args.ken_all.resolve()] if args.ken_all else []))
+        generators[stockmark] = ("convert_stockmark_ner.py", "--require-entity",
+                                 *(["--input", args.stockmark.resolve()] if args.stockmark else []))
         docs_args = ["--address-file", address]
     for kind, count, seed in [("phone_id", 4000, 11), ("person", 4000, 12), ("negative", 2000, 13),
                               ("docs", 3000, 14), ("log_pii", 1500, 15), ("records", 2500, 16)]:
         path = out / f"synthetic_{kind}_jp.jsonl"
-        run(DATA / f"scripts/gen_synthetic_{kind}_jp.py", "-n", count, "--seed", seed, "--out", path,
-            *(docs_args if kind == "docs" else []))
-        paths.append(path)
+        generators[path] = (f"gen_synthetic_{kind}_jp.py", "-n", count, "--seed", seed,
+                            *(docs_args if kind == "docs" else []))
 
+    paths = [*paths, *generators]
     extra = []
     if args.context:
         path = out / "context.jsonl"
-        run(DATA / "scripts/gen_synthetic_records_jp.py", "--context", "-n", 2400, "--seed", 17, "--out", path)
+        generators[path] = ("gen_synthetic_records_jp.py", "--context", "-n", 2400, "--seed", 17)
         extra.append(path)
+
+    if args.reuse_data:
+        for path in generators:
+            source = args.reuse_data / path.name
+            if not source.is_file() or not source.stat().st_size:
+                raise SystemExit(f"Missing or empty training file: {source}")
+        print(f"Reusing {len(generators)} training files from {args.reuse_data}", flush=True)
+
+    out.parent.mkdir(parents=True)
+    out.mkdir()
+    for path, (script, *options) in generators.items():
+        if args.reuse_data:
+            shutil.copyfile(args.reuse_data / path.name, path)
+        else:
+            run(DATA / "scripts" / script, *options, "--out", path)
     run(DATA / "scripts/validate_jsonl.py", *paths, *extra, "--against", *evaluation.values())
     return paths, extra
 
@@ -52,6 +68,8 @@ def main():
     ap.add_argument("--cli", type=Path, default=ROOT / "build/release/pf-cli")
     ap.add_argument("--ken-all", type=Path, help="local Japan Post UTF-8 CSV")
     ap.add_argument("--stockmark", type=Path, help="local Stockmark ner.json")
+    ap.add_argument("--reuse-data", type=Path, metavar="DIR",
+                    help="copy generated training files from an earlier data directory, including context only with --context")
     ap.add_argument("--synthetic-only", action="store_true", help="omit external data and use sample addresses")
     ap.add_argument("--context", action="store_true", help="add 1,200 public/personal pairs after splitting validation")
     ap.add_argument("--epochs", type=float, default=3)
@@ -64,12 +82,15 @@ def main():
         ap.error("--out must be a new directory to preserve previous runs")
     if args.synthetic_only and (args.stockmark or args.ken_all):
         ap.error("--synthetic-only cannot use external sources")
+    if args.reuse_data and (args.stockmark or args.ken_all):
+        ap.error("--reuse-data cannot be combined with --stockmark or --ken-all")
+    if args.reuse_data and args.synthetic_only and (args.reuse_data / "synthetic_address_jp.jsonl").exists():
+        ap.error("--synthetic-only requires data from a synthetic-only run")
     if not args.cli.is_file():
         ap.error("build pf-cli first or pass --cli")
     if not (DATA / "scripts/validate_jsonl.py").is_file():
         ap.error("initialize the datasets submodule")
     train, evaluation = dataset_splits(DATA)
-    out.mkdir(parents=True)
     paths, extra = prepare(out / "data", args, train, evaluation)
     checkpoint = out / "model-ft"
     local = Path(args.base_model)

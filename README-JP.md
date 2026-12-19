@@ -148,11 +148,13 @@ uv run scripts/bench_candidate.py --compare-models runs/models --holdout --exter
 OpenMed のモデルを追加学習し、検証損失が最も低かった時点の重みを F16 版と Q8 版に変換します。`--out` には新しいディレクトリを指定してください。
 
 ```sh
-uv run --group train scripts/train_jp.py --out runs/japanese --context
+uv run --group train scripts/train_jp.py --out runs/japanese
 uv run scripts/bench_candidate.py --candidate runs/japanese/privacy-filter-jp-q8.gguf
 ```
 
-`--context` を付けると、[独自の学習データ1,200組](https://github.com/sumeshi/privacy-filter-jp-datasets/tree/8b9fae444f7a94b08d8ae290f3da3e1c01dbcb51#context-pairs) を追加します。各組には同じ日付・姓・番号を使った個人に関する文と一般向けの文が含まれます。このオプションの有無にかかわらず、検証用データは同じです。Sumi は学習にもモデルの選択にも使いません。
+実験用の `--context` を付けると、[独自の学習データ1,200組](https://github.com/sumeshi/privacy-filter-jp-datasets/tree/8b9fae444f7a94b08d8ae290f3da3e1c01dbcb51#context-pairs) を追加します。各組には同じ日付・姓・番号を使った個人に関する文と一般向けの文が含まれます。Sumi は学習にもモデルの選択にも使いません。
+
+前回生成したファイルを再利用するには、`--reuse-data runs/japanese/data` と新しい出力先を指定します。同梱のデータは現在の `datasets` から読み込みます。データセットのバージョンを揃えて `--context` を外すと、検証用データを変えずに `context.jsonl` を除いた条件で比較できます。
 
 `--candidate` は、現行 Q8 と候補を開発用の180件（一般文書52件、表記ゆれ64件、文脈の検証用64件）で比較します。これまでマスクできていた個人情報が1文字でも露出するとエラーを返します。
 
