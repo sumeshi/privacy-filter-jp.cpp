@@ -9,8 +9,8 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 import train_jp
-from bench_candidate import (compare_candidate, compare_development, compare_models, model_summary, relative_f1,
-                             report_validation_history, without_label)
+from bench_candidate import (compare_candidate, compare_development, compare_models, compare_revisions,
+                             model_summary, relative_f1, report_validation_history, without_label)
 from eval_gguf import convert, micro_f1, preserves_coverage, run_cli, suggest
 from evaluation.eval_spans import bootstrap_f1, mask_metrics, micro_counts, score
 from evaluation.run_pf_hf import postprocess, remap_and_merge
@@ -22,6 +22,39 @@ def row(text, *ranges):
 
 
 class WorkflowTests(unittest.TestCase):
+    @patch("bench_candidate.report")
+    @patch("bench_candidate.verified_q8")
+    @patch("bench_candidate.benchmark_sets")
+    @patch("bench_candidate.run_cli")
+    def test_revision_comparison_is_paired_and_keeps_holdout_separate(self, run, sets, fetch, report):
+        first, second = row("ab", (0, 2)), row("xyz", (0, 3))
+        sets.return_value = {"development": [first], "holdout": [second], "context": [row("public")]}
+        fetch.side_effect = lambda folder, *args: folder / "model.gguf"
+
+        def predict(cmd, records):
+            if "--model-only" in cmd:
+                self.assertEqual(cmd[-2:], ["--threshold", "0.5"])
+                return list(records)
+            if records == [second]:
+                return [row("xyz")]
+            start = int(cmd[cmd.index("--model") + 1] == str(fetch.call_args.args[0] / "model.gguf"))
+            return [row("ab", (start, start + 1)), row("public")][:len(records)]
+
+        run.side_effect = predict
+        compare_revisions(SimpleNamespace(cli="pf-cli", compare_revisions=Path("cache"),
+                                          rounds=2, threads=3, holdout=True))
+        self.assertEqual(len({c.args[0] for c in fetch.call_args_list}), 3)
+        for call in fetch.call_args_list:
+            self.assertEqual(call.args[0].name, call.args[2])
+        messages = [c.args[0] for c in report.call_args_list]
+        combined = next(m for m in messages if m.startswith("combined "))
+        self.assertIn("pinned model | TP 1, FP 0, FN 0", combined)
+        self.assertIn("missed characters 1/2", combined)
+        self.assertIn("newly exposed 1 (private_email=1) | newly protected 1 (private_email=1)", combined)
+        self.assertNotIn("threshold 0", combined)
+        self.assertIn("missed characters 3/3", messages[-1])
+        self.assertNotIn("xyz", "".join(messages))
+
     @patch("bench_candidate.report")
     @patch("bench_candidate.verified_q8")
     @patch("bench_candidate.benchmark_sets")

@@ -26,6 +26,13 @@ MODELS = {
                 "privacy-filter-multilingual-q8.gguf", "968135172ba8202374b4c3bd7d353e100c8fc574035da793fa4d13ca441319b7"),
     "JP": (JP["repo"], JP["revision"], JP["q8"]["file"], JP["q8"]["sha256"]),
 }
+# The public release and the first development candidate use the same filename.
+JP_HISTORY = {
+    "20260703.5": ("0c21b7fbebadb729d99893b4b58275c87f128e93",
+                   "de9499518ade053d65d20c2eaae2833954e114d29dd77fa7466dade782da9cd6"),
+    "jp-01": ("78475438e390e339d3f019b8295dd0870943d34f",
+              "8d601be998a0351869aa7b4357150969e6d8a138c26c643d5179f2db71655067"),
+}
 
 
 def report(message):
@@ -97,20 +104,23 @@ def relative_f1(jp, baseline):
     return f"{jp / baseline - 1:+.1%}" if baseline else "n/a"
 
 
-def coverage_changes(gold, current, candidate, zero):
+def coverage_changes(gold, current, candidate, zero=None):
     """Count transitions at the same gold character positions, regardless of predicted type."""
     exposed, protected, recovered = Counter(), Counter(), Counter()
-    for g, old, new, probe in zip(gold, current, candidate, zero, strict=True):
-        if not g["text"] == old["text"] == new["text"] == probe["text"]:
+    if zero is not None:
+        extra = mask_metrics(gold, zero)["extra"]
+    for j, (g, old, new) in enumerate(zip(gold, current, candidate, strict=True)):
+        if not g["text"] == old["text"] == new["text"]:
             raise ValueError("text mismatch")
-        before, after, at_zero = map(character_mask, (old, new, probe))
+        before, after = map(character_mask, (old, new))
+        at_zero = character_mask(zero[j]) if zero is not None else None
         # Gold spans are validated as non-overlapping. Predictions can overlap.
         for span in g["spans"]:
             label = span["label"]
             for i in range(span["start"], span["end"]):
                 if before[i] and not after[i]:
                     exposed[label] += 1
-                    if at_zero[i]:
+                    if at_zero is not None and at_zero[i]:
                         recovered[label] += 1
                 elif after[i] and not before[i]:
                     protected[label] += 1
@@ -119,9 +129,10 @@ def coverage_changes(gold, current, candidate, zero):
         labels = ", ".join(f"{k}={v}" for k, v in sorted(values.items()))
         return f"{values.total()} ({labels})" if labels else "0"
 
-    extra = mask_metrics(gold, zero)["extra"]
-    return (f"newly exposed {counts(exposed)} | newly protected {counts(protected)} | "
-            f"of newly exposed, covered at threshold 0: {counts(recovered)} | "
+    changes = f"newly exposed {counts(exposed)} | newly protected {counts(protected)}"
+    if zero is None:
+        return changes
+    return (f"{changes} | of newly exposed, covered at threshold 0: {counts(recovered)} | "
             f"extra characters at threshold 0: {extra}")
 
 
@@ -248,10 +259,77 @@ def compare_models(args):
         report(f"{split} | JP relative micro F1 change: {', '.join(comparisons)}")
 
 
+def time_inference(commands, records, holdout, rounds, threads):
+    """Time application inference on development documents. Score the holdout separately."""
+    times = {k: [] for k in commands}
+    results = {}
+    for cmd in commands.values():
+        run_cli(cmd, records[:1])
+    order = list(commands)
+    for step in range(rounds):
+        # Rotate the first model to balance startup and cache effects.
+        offset = step % len(order)
+        for name in order[offset:] + order[:offset]:
+            start = time.perf_counter()
+            pred = run_cli(commands[name], records)
+            times[name].append(time.perf_counter() - start)
+            if name in results and pred != results[name]:
+                raise RuntimeError(f"{name} output changed across runs")
+            results[name] = pred
+    for name, samples in times.items():
+        report(f"{name} {len(records)} docs, {threads} threads, median of {len(samples)} "
+               f"including startup and JSON: {median(samples):.3f}s, {len(records)/median(samples):.2f} docs/s")
+
+    if holdout:
+        for name, cmd in commands.items():
+            results[name].extend(run_cli(cmd, holdout))
+    return results
+
+
+def compare_revisions(args):
+    """Compare earlier Japanese Q8 releases with the pinned model under one CLI."""
+    repo, revision, filename, digest = MODELS["JP"]
+    pins = {**JP_HISTORY, "pinned": (revision, digest)}
+    commands = {}
+    for name, (rev, sha256) in pins.items():
+        path = verified_q8(args.compare_revisions / rev, repo, rev, filename, sha256)
+        commands[name] = [args.cli, "classify", "--model", str(path), "--jsonl", "--device", "cpu"]
+
+    sets = benchmark_sets(args.holdout)
+    holdout = sets.get("holdout", [])
+    records = [row for key, rows in sets.items() if key != "holdout" for row in rows]
+    defaults = time_inference(commands, records, holdout, args.rounds, args.threads)
+    raw = {name: run_cli([*cmd, "--model-only", "--threshold", "0.5"], records + holdout)
+           for name, cmd in commands.items()}
+
+    def describe(split, gold, section):
+        lines = []
+        for name in commands:
+            pred = defaults[name][section]
+            lines.append(f"{split} {name} model | {model_summary(gold, raw[name][section])}")
+            lines.append(f"{split} {name} app | {summary(gold, pred)}")
+            if name != "pinned":
+                delta = coverage_changes(gold, pred, defaults["pinned"][section])
+                lines.append(f"{split} {name} to pinned | {delta}")
+        report("\n".join(lines))
+
+    describe("combined", records, slice(0, len(records)))
+    start = 0
+    for split, gold in sets.items():
+        if split == "holdout":
+            continue
+        describe(split, gold, slice(start, start + len(gold)))
+        start += len(gold)
+    if holdout:
+        describe("holdout", holdout, slice(start, None))
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--compare-models", type=Path, metavar="DIR",
                     help="compare pinned Q8s with --model-only and a fixed threshold of 0.5")
+    ap.add_argument("--compare-revisions", type=Path, metavar="DIR",
+                    help="compare historical JP Q8s with the pinned model, including application defaults")
     ap.add_argument("--candidate", type=Path, metavar="GGUF", help="check a local model against the pinned JP Q8")
     ap.add_argument("--diagnose", action="store_true",
                     help="with --candidate, inspect validation loss and masking changes by label at defaults and threshold 0")
@@ -270,6 +348,11 @@ def main():
     if args.rounds < 1 or args.threads < 1:
         ap.error("rounds and threads must be positive")
     os.environ["PF_NTHREADS"] = str(args.threads)
+    if args.compare_revisions:
+        if any((args.model, args.baseline, args.compare_models, args.candidate, args.diagnose,
+                args.external, args.only, args.exclude_label, args.model_only)):
+            ap.error("--compare-revisions uses fixed models and settings")
+        return compare_revisions(args)
     if args.candidate:
         if any((args.model, args.baseline, args.compare_models, args.external, args.only,
                 args.exclude_label, args.holdout, args.model_only)):
@@ -284,7 +367,7 @@ def main():
     if args.external or args.only or args.exclude_label:
         ap.error("--external, --only and --exclude-label require --compare-models")
     if not args.model:
-        ap.error("provide --compare-models DIR, --candidate GGUF or --model FILE")
+        ap.error("provide --compare-models DIR, --compare-revisions DIR, --candidate GGUF or --model FILE")
     flags = ["classify", "--model", args.model, "--device", "cpu", "--jsonl"]
     if args.model_only:
         flags.append("--model-only")
@@ -293,25 +376,7 @@ def main():
         commands["baseline"] = [args.baseline, *flags]
     sets = benchmark_sets(args.holdout)
     records = [row for key, rows in sets.items() if key != "holdout" for row in rows]
-    times = {k: [] for k in commands}
-    results = {}
-    for cmd in commands.values():
-        run_cli(cmd, records[:1])
-    for step in range(args.rounds):
-        for name in (commands if step % 2 == 0 else reversed(commands)):
-            start = time.perf_counter()
-            pred = run_cli(commands[name], records)
-            times[name].append(time.perf_counter() - start)
-            if name in results and pred != results[name]:
-                raise RuntimeError(f"{name} output changed across runs")
-            results[name] = pred
-    for name, samples in times.items():
-        report(f"{name} {len(records)} docs, {args.threads} threads, median of {len(samples)} "
-               f"including startup and JSON: {median(samples):.3f}s, {len(records)/median(samples):.2f} docs/s")
-
-    if args.holdout:
-        for name, cmd in commands.items():
-            results[name].extend(run_cli(cmd, sets["holdout"]))
+    results = time_inference(commands, records, sets.get("holdout"), args.rounds, args.threads)
     start = 0
     lost = False
     for split, gold in sets.items():

@@ -14,8 +14,12 @@ on:
         description: Benchmark the pinned Japanese Q8 on develop
         type: boolean
         default: false
+      revisions:
+        description: Compare the pinned Japanese Q8 with earlier revisions
+        type: boolean
+        default: false
       holdout:
-        description: Include v1 holdout and all Sumi evaluation splits
+        description: Include v1 holdout (and Sumi for cross-model comparisons)
         type: boolean
         default: false
 
@@ -61,7 +65,10 @@ jobs:
 
   # Opt-in only. Public model, read-only checkout, no secrets or prediction artifacts.
   q8:
-    if: github.ref == 'refs/heads/develop' && (inputs.q8 || contains(github.event.head_commit.message, '[q8]'))
+    if: >-
+      github.ref == 'refs/heads/develop' &&
+      (inputs.q8 || contains(github.event.head_commit.message, '[q8]') ||
+       inputs.revisions || contains(github.event.head_commit.message, '[revisions]'))
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -75,11 +82,21 @@ jobs:
         with:
           enable-cache: false
       - run: cmake --preset release && cmake --build --preset release --target pf-cli -j4
+      - name: Compare Japanese Q8 revisions
+        if: inputs.revisions || contains(github.event.head_commit.message, '[revisions]')
+        env:
+          HOLDOUT: ${{ inputs.holdout || contains(github.event.head_commit.message, '[holdout]') }}
+        run: |
+          opts=()
+          if [[ "$HOLDOUT" == true ]]; then opts+=(--holdout); fi
+          uv run --locked scripts/bench_candidate.py --compare-revisions "$RUNNER_TEMP/models" "${opts[@]}"
       - name: Compare sequential and packed Q8 inference
+        if: inputs.q8 || contains(github.event.head_commit.message, '[q8]')
         run: |
           uv run --locked packaging/check.py --model-only "$RUNNER_TEMP/q8.gguf"
           uv run --locked scripts/bench_candidate.py --model "$RUNNER_TEMP/q8.gguf"
       - name: Test the CLI with the recommended Q8
+        if: inputs.q8 || contains(github.event.head_commit.message, '[q8]')
         shell: bash
         run: |
           PF_TEST_GGUF="$RUNNER_TEMP/q8.gguf" uv run --locked -m unittest discover -v -s tests -p test_cli.py 2>&1 | tee "$RUNNER_TEMP/cli.log" || {
