@@ -53,7 +53,10 @@ jobs:
           HOLDOUT: ${{ inputs.holdout || contains(github.event.head_commit.message, '[holdout]') }}
         run: |
           opts=()
-          if [[ "$HOLDOUT" == true ]]; then opts+=(--holdout --external datasets/generated/sumi); fi
+          # Sumi annotates only dates of birth. Also report the effect of omitting dates.
+          if [[ "$HOLDOUT" == true ]]; then
+            opts+=(--holdout --external datasets/generated/sumi --exclude-label private_date)
+          fi
           uv run --locked scripts/bench_candidate.py --compare-models "$RUNNER_TEMP/models" --only "${{ matrix.model }}" "${opts[@]}"
 
   # Opt-in only. Public model, read-only checkout, no secrets or prediction artifacts.

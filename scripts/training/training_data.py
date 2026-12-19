@@ -50,11 +50,14 @@ def load_training_rows(paths: list[str], skip_first_lines: int) -> list[dict]:
 
 def exclude_templates(rows: list[dict], benchmarks: list[str]) -> list[dict]:
     """Keep numerical variants and alternate PII values of evaluation cases out of training."""
-    reserved = set()
+    texts, reserved = set(), set()
     for path in benchmarks:
         with open(path, encoding="utf-8") as f:
-            reserved.update(template(json.loads(line)) for line in f if line.strip())
-    return [row for row in rows if template(row) not in reserved]
+            for row in (json.loads(line) for line in f if line.strip()):
+                texts.add(normalized_text(row["text"]))
+                reserved.add(template(row))
+    # The same text can have inconsistent annotations, hence a different template.
+    return [row for row in rows if normalized_text(row["text"]) not in texts and template(row) not in reserved]
 
 
 def split_rows(rows: list[dict], fraction: float, seed: int, by_template=True):

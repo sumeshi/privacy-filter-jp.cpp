@@ -13,6 +13,7 @@ import time
 from eval_gguf import preserves_coverage, run_cli
 from evaluation.eval_spans import (bootstrap_f1, dataset_splits, load, mask_metrics,
                                    micro_counts, prf1, score, span_set)
+from evaluation.labels import OUR_LABELS
 from training.training_data import normalized_text, template
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -64,6 +65,12 @@ def summary(gold, pred):
             f"extra characters {m['extra']}/{m['other']}")
 
 
+def without_label(rows, label):
+    """Omit only the selected spans. Keep the same documents and all other predictions."""
+    return [{"text": row["text"], "spans": [s for s in row["spans"] if s["label"] != label]}
+            for row in rows]
+
+
 def model_summary(gold, pred):
     m = mask_metrics(gold, pred)
     extra = f"extra characters {m['extra']}/{m['other']}"
@@ -106,7 +113,16 @@ def compare_models(args):
         cmd = [args.cli, "classify", "--model", str(path), "--jsonl", "--device", "cpu",
                "--model-only", "--threshold", "0.5", "--window", "4096", "--threads", str(args.threads)]
         for split, gold in sets.items():
-            report(f"{name} {split} | {model_summary(gold, run_cli(cmd, gold))}")
+            pred = run_cli(cmd, gold)
+            report(f"{name} {split} | {model_summary(gold, pred)}")
+            counts = score(gold, pred)
+            breakdown = ", ".join(f"{k} {c['tp']}/{c['fp']}/{c['fn']}" for k, c in sorted(counts.items()))
+            report(f"{name} {split} by label (TP/FP/FN) | {breakdown or 'none'}")
+            if args.exclude_label:
+                # Always show the full result first. Reuse exactly the same inference.
+                label = args.exclude_label
+                subset = model_summary(without_label(gold, label), without_label(pred, label))
+                report(f"{name} {split} excluding {label} | {subset}")
 
 
 def main():
@@ -115,6 +131,8 @@ def main():
                     help="compare pinned Q8s with --model-only and a fixed threshold of 0.5")
     ap.add_argument("--only", choices=MODELS, help="run one model of the comparison")
     ap.add_argument("--external", type=Path, metavar="DIR", help="also compare on each JSONL file in DIR")
+    ap.add_argument("--exclude-label", choices=sorted(OUR_LABELS),
+                    help="also score the same predictions without this label in either gold or predictions")
     ap.add_argument("--model")
     ap.add_argument("--baseline")
     ap.add_argument("--cli", default="build/release/pf-cli")
@@ -130,8 +148,8 @@ def main():
         if args.model or args.baseline:
             ap.error("--compare-models cannot be combined with --model or --baseline")
         return compare_models(args)
-    if args.external or args.only:
-        ap.error("--external and --only require --compare-models")
+    if args.external or args.only or args.exclude_label:
+        ap.error("--external, --only and --exclude-label require --compare-models")
     if not args.model:
         ap.error("provide --compare-models DIR or --model FILE")
     flags = ["classify", "--model", args.model, "--device", "cpu", "--jsonl"]

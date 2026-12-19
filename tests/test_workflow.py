@@ -7,7 +7,7 @@ import unittest
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
-from bench_candidate import compare_models, model_summary
+from bench_candidate import compare_models, model_summary, without_label
 from eval_gguf import convert, micro_f1, preserves_coverage, run_cli, suggest
 from evaluation.eval_spans import bootstrap_f1, mask_metrics, micro_counts, score
 from evaluation.run_pf_hf import postprocess, remap_and_merge
@@ -42,14 +42,27 @@ class WorkflowTests(unittest.TestCase):
             path = Path(tmp) / "example.jsonl"
             path.write_text(json.dumps(row("example")), encoding="utf-8")
             compare_models(SimpleNamespace(holdout=False, external=Path(tmp), only=None, compare_models=tmp,
-                                           cli="pf-cli", threads=3))
+                                           cli="pf-cli", threads=3, exclude_label="private_date"))
         self.assertEqual(run.call_count, 3)
+        lines = [c.args[0] for c in report.call_args_list]
+        self.assertEqual(sum("excluding private_date" in line for line in lines), 3)
+        self.assertEqual(sum("false-positive documents" in line for line in lines), 6)
         for call in run.call_args_list:
             cmd, gold = call.args
             self.assertEqual(gold, [row("example")])
             self.assertIn("--model-only", cmd)
             self.assertEqual(cmd[cmd.index("--threshold")+1], "0.5")
             self.assertNotIn("--label-threshold", cmd)
+
+    def test_label_analysis_preserves_documents_and_unrelated_errors(self):
+        gold = [row("abcd", (0, 1), (1, 2)), row("d", (0, 1))]
+        pred = [row("abcd", (0, 1), (1, 2), (2, 3)), row("d", (0, 1))]
+        for span in (gold[0]["spans"][1], gold[1]["spans"][0], pred[0]["spans"][2]):
+            span["label"] = "private_date"
+        g, p = (without_label(rows, "private_date") for rows in (gold, pred))
+        self.assertEqual(g, [row("abcd", (0, 1)), row("d")])
+        self.assertEqual(micro_counts(score(g, p)), (1, 2, 0))
+        self.assertEqual(micro_counts(score(gold, pred)), (1, 3, 2))
 
     def test_boundary(self):
         for sep in [":", "：", " =：　"]:
@@ -125,8 +138,8 @@ class WorkflowTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as d:
             bench = Path(d) / "eval.jsonl"
             bench.write_text(json.dumps(row("宛先:a", (3, 4))) + "\n" + json.dumps(row("v2.1")), encoding="utf-8")
-            rows = [row("宛先：bbbB", (3, 7)), row("Ｖ１３.22"), row("合計13.22")]
-            self.assertEqual(exclude_templates(rows, [bench]), rows[2:])
+            rows = [row("宛先：bbbB", (3, 7)), row("宛先： Ａ"), row("Ｖ１３.22"), row("合計13.22")]
+            self.assertEqual(exclude_templates(rows, [bench]), rows[3:])
 
     def test_deduplicate_before_split(self):
         with tempfile.TemporaryDirectory() as d:
