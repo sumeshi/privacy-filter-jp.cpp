@@ -153,15 +153,9 @@ uv run --group train scripts/train_jp.py --out runs/japanese
 uv run scripts/bench_candidate.py --candidate runs/japanese/privacy-filter-jp-q8.gguf
 ```
 
-The script holds out entire templates and uses up to four examples per template for validation. It also downloads [246 synthetic business documents from NVIDIA and 24 statutory excerpts from the Digital Agency of Japan](https://github.com/sumeshi/privacy-filter-jp-datasets/blob/develop/README.md#checkpoint-selection) on the first run. These 270 documents are reserved for checkpoint selection. Validation loss averages over full documents. Compare losses only for the same validation method and SHA-256 digest.
+Two optional datasets are added after the validation split. `--records` adds 2,500 contact records, previously included by default. `--context` adds 1,200 pairs that use the same date, surname or number in personal and public contexts. Sumi is used only for evaluation.
 
-To inspect the split without training, run the following command. Add `--internal-validation` to omit the 270 external documents.
-
-```sh
-uv run --group validation scripts/train_jp.py --check-data --out runs/split
-```
-
-To reuse the generated training files, pass `--reuse-data runs/split/data` with a new output directory. The bundled files come from the current dataset checkout. Two optional training sets are added after the split. `--records` adds 2,500 contact records and `--context` adds 1,200 pairs contrasting personal and public uses of the same date, surname or number. Sumi is used only for external evaluation.
+To reuse saved files, pass `--reuse-data runs/japanese/data` with a new output directory. The script reads the bundled data from the current dataset checkout. To compare runs on the same validation documents, keep the dataset revision and base files fixed. Request each optional dataset explicitly, even if its file is present.
 
 `--compare-epochs` keeps each epoch's checkpoint and Q8 and compares them with the current Q8 on 180 development documents after training. The model in the output directory still comes from the epoch with the lowest validation loss.
 

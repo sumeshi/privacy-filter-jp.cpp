@@ -1,11 +1,7 @@
 """Text deduplication and grouped holdouts for span-annotated JSONL."""
-from collections import Counter
-import hashlib
 import json
-import os
 import random
 import re
-import sys
 import unicodedata
 
 
@@ -100,61 +96,3 @@ def split_rows(rows: list[dict], fraction: float, seed: int, by_template=True):
     rng.shuffle(train)
     rng.shuffle(val)
     return train, val
-
-
-def validation_sample(held_out, external, seed):
-    """Sample only after holding out whole groups. Never return unused rows to training."""
-    counts = Counter()
-    selected = []
-    # split_rows has already shuffled the held-out rows with the run seed.
-    for row in held_out:
-        key = template(row)
-        counts[key] += 1
-        if counts[key] <= 4:
-            selected.append(row)
-    selected.extend(external)
-    random.Random(seed).shuffle(selected)
-    return selected
-
-
-def split_summary(rows):
-    counts = Counter(map(template, rows))
-    top = sum(size for _, size in counts.most_common(5))
-    return f"{len(rows)} documents, {len(counts)} templates, top 5 cover {top}/{len(rows)}"
-
-
-def prepare_splits(paths, supplements, benchmarks, validation_path, *,
-                   fraction=0.1, seed=0, by_template=True, skip_first_lines=0):
-    """Use the same inputs, checks and split for the data preview and training."""
-    rows = load_training_rows(paths, skip_first_lines)
-    if benchmarks:
-        before = len(rows)
-        rows = exclude_templates(rows, benchmarks)
-        print(f"excluded {before - len(rows)} benchmark template matches", file=sys.stderr)
-    train, held_out = split_rows(rows, fraction, seed, by_template)
-    if supplements:
-        extra = load_training_rows(supplements, 0)
-        train = add_supplement(train, held_out, extra, benchmarks, seed)
-
-    external = []
-    if validation_path:
-        external = load_training_rows([validation_path], 0)
-        if not external or len(exclude_templates(external, benchmarks)) != len(external):
-            raise ValueError("external validation data is empty or overlaps a benchmark")
-        texts = {normalized_text(r["text"]) for r in train + held_out}
-        keys = {template(r) for r in train + held_out}
-        for row in external:
-            text, key = normalized_text(row["text"]), template(row)
-            if text in texts or key in keys:
-                raise ValueError("external validation repeats an existing text or template")
-            texts.add(text)
-            keys.add(key)
-
-    validation = validation_sample(held_out, external, seed)
-    if validation:
-        digest = hashlib.sha256(json.dumps(validation, ensure_ascii=False, sort_keys=True).encode()).hexdigest()
-        notice = "::notice::" if os.getenv("GITHUB_ACTIONS") else ""
-        print(f"{notice}Training: {len(train)} | held out: {split_summary(held_out)} | "
-              f"validation: {split_summary(validation)}, {len(external)} external | SHA-256 {digest}",
-              file=sys.stderr)
-    return train, validation

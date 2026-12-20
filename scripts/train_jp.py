@@ -10,7 +10,6 @@ import sys
 import tempfile
 
 from evaluation.eval_spans import dataset_splits
-from training.training_data import prepare_splits
 
 ROOT = Path(__file__).resolve().parents[1]
 DATA = ROOT / "datasets"
@@ -112,10 +111,6 @@ def main():
     ap.add_argument("--reuse-data", type=Path, metavar="DIR",
                     help="reuse the selected files, including only explicitly requested supplements")
     ap.add_argument("--synthetic-only", action="store_true", help="omit external data and use sample addresses")
-    ap.add_argument("--internal-validation", action="store_true",
-                    help="use only the template-capped internal validation split")
-    ap.add_argument("--check-data", action="store_true",
-                    help="prepare and check the split without loading a model or training")
     ap.add_argument("--records", action="store_true", help="add 2,500 contact records after splitting validation")
     ap.add_argument("--context", action="store_true", help="add 1,200 public/personal pairs after splitting validation")
     ap.add_argument("--epochs", type=float, default=3)
@@ -134,24 +129,16 @@ def main():
         ap.error("--reuse-data cannot be combined with --stockmark or --ken-all")
     if args.reuse_data and args.synthetic_only and (args.reuse_data / "synthetic_address_jp.jsonl").exists():
         ap.error("--synthetic-only requires data from a synthetic-only run")
-    if not args.check_data and not args.cli.is_file():
+    if not args.cli.is_file():
         ap.error("build pf-cli first or pass --cli")
     if not (DATA / "scripts/validate_jsonl.py").is_file():
         ap.error("initialize the datasets submodule")
     train, evaluation = dataset_splits(DATA)
     paths, extra = prepare(out / "data", args, train, evaluation)
-    validation = None
-    if not (args.synthetic_only or args.internal_validation):
-        validation = out / "validation-v1.jsonl"
-        run(DATA / "scripts/prepare_validation.py", "--out", validation)
-    if args.check_data:
-        prepare_splits(paths, extra, list(evaluation.values()), validation)
-        return
     checkpoint = out / "model-ft"
     local = Path(args.base_model)
     run("scripts/training/finetune_jp.py", "--base-model", local.resolve() if local.is_dir() else args.base_model,
         "--data", *paths, *(["--supplement", *extra] if extra else []),
-        *(["--validation", validation] if validation else []),
         "--exclude-templates", *evaluation.values(), "--out", checkpoint,
         "--epochs", args.epochs, "--lr", "1e-4", *(["--save-epochs"] if args.compare_epochs else []),
         "--batch-size", args.batch_size, "--max-length", 384, "--sampling", args.sampling)

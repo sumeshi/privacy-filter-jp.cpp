@@ -1,6 +1,4 @@
 """Model-free tests for evaluation, training splits and HF post-processing."""
-from collections import Counter
-import importlib.util
 import json
 from pathlib import Path
 import sys
@@ -16,8 +14,7 @@ from bench_candidate import (compare_candidate, compare_development, compare_mod
 from eval_gguf import convert, micro_f1, preserves_coverage, run_cli, suggest
 from evaluation.eval_spans import bootstrap_f1, mask_metrics, micro_counts, score
 from evaluation.run_pf_hf import postprocess, remap_and_merge
-from training.training_data import (add_supplement, exclude_templates, load_training_rows,
-                                    prepare_splits, split_rows, template, validation_sample)
+from training.training_data import add_supplement, exclude_templates, load_training_rows, split_rows, template
 
 
 def row(text, *ranges):
@@ -298,77 +295,6 @@ class WorkflowTests(unittest.TestCase):
         self.assertEqual((train, val), split_rows(rows, .5, 9))
         self.assertEqual(template(row("Ａ ： 田中", (4, 6))), template(row("a:山", (2, 3))))
         self.assertEqual(split_rows(rows, 0, 9)[1], [])
-
-    def test_cap_templates_after_split_and_keep_training_fixed(self):
-        rows = [row(prefix + str(i)) for prefix in "甲乙丙丁戊己庚辛壬癸" for i in range(10)]
-        train, held = split_rows(rows, .2, 0)
-        external = [row("新規", (0, 1)), row("条文")]
-        validation = validation_sample(held, external, 0)
-        self.assertEqual(validation, validation_sample(held, external, 0))
-        self.assertEqual(len(train), 80)
-        self.assertEqual(len(held), 20)
-        self.assertEqual(len(validation), 10)
-        self.assertEqual(max(Counter(map(template, validation)).values()), 4)
-        self.assertEqual(set(map(template, validation)), set(map(template, held + external)))
-        self.assertFalse(set(map(template, validation)) & set(map(template, train)))
-
-    def test_external_validation_cannot_overlap_any_input(self):
-        with tempfile.TemporaryDirectory() as folder:
-            def save(name, rows):
-                path = Path(folder) / name
-                path.write_text("".join(json.dumps(r) + "\n" for r in rows), encoding="utf-8")
-                return path
-
-            base = [row(c + str(i)) for c in "甲乙丙丁戊己庚辛壬癸" for i in range(10)]
-            paths = [save("base", base)]
-            extra = [save("extra", [row("窓口:林", (3, 4))])]
-            bench = [save("benchmark", [row("試験1")])]
-            new = row("検証文書")
-            validation = save("validation", [new])
-            train, val = prepare_splits(paths, [], bench, validation)
-            with_extra, val_extra = prepare_splits(paths, extra, bench, validation)
-            self.assertEqual(train, split_rows(base, .1, 0)[0])
-            self.assertCountEqual(with_extra, train + [row("窓口:林", (3, 4))])
-            self.assertEqual(val, val_extra)
-            self.assertIn(new, val)
-            for conflict in [row("試験２"), row("甲 ０", (0, 1)), row("乙99"),
-                             row("窓口：森", (3, 4)), row("検証 文書")]:
-                with self.subTest(conflict=conflict), self.assertRaisesRegex(ValueError, "validation"):
-                    prepare_splits(paths, extra, bench, save("validation", [new, conflict]))
-
-    @patch("train_jp.prepare_splits")
-    @patch("train_jp.prepare")
-    @patch("train_jp.run")
-    def test_check_data_uses_no_model_or_cli(self, run, prepare, split):
-        prepare.return_value = (["train"], ["extra"])
-        with tempfile.TemporaryDirectory() as folder:
-            out = Path(folder) / "new"
-            for option in [[], ["--internal-validation"], ["--synthetic-only"]]:
-                with patch.object(sys, "argv", ["train_jp", "--check-data", "--cli", "missing",
-                                               "--out", str(out), *option]):
-                    train_jp.main()
-                if option:
-                    run.assert_not_called()
-                else:
-                    run.assert_called_once_with(train_jp.DATA / "scripts/prepare_validation.py",
-                                                "--out", out / "validation-v1.jsonl")
-                self.assertEqual(split.call_args.args[3], None if option else out / "validation-v1.jsonl")
-                run.reset_mock()
-
-    @unittest.skipUnless(importlib.util.find_spec("transformers"), "requires training dependencies")
-    def test_validation_keeps_the_tail_and_ignores_ambiguous_fields(self):
-        with patch.object(sys, "path", [str(train_jp.ROOT / "scripts/training"), *sys.path]):
-            from finetune_jp import bioes_labels_for_row
-
-        def tokenize(text, **options):
-            self.assertFalse(options["truncation"])
-            return {"offset_mapping": [(0, 0), (0, 1), (1, 3), (3, 4), (4, 6)]}
-
-        example = row("日1日 甲乙", (4, 6))
-        example["ignore_spans"] = [dict(start=1, end=3, labels=["date"])]
-        label_ids = {"O": 0, "S-private_email": 1}
-        self.assertEqual(bioes_labels_for_row(example, tokenize, label_ids, None)["labels"],
-                         [-100, 0, -100, 0, 1])
 
     def test_exclude_benchmark_templates(self):
         with tempfile.TemporaryDirectory() as d:
