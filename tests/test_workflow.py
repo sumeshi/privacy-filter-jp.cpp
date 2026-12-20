@@ -321,18 +321,19 @@ class WorkflowTests(unittest.TestCase):
             source.mkdir(parents=True)
             names = ["synthetic_address_jp.jsonl", "stockmark_ner_jp.jsonl"]
             names += [f"synthetic_{kind}_jp.jsonl" for kind in
-                      ("phone_id", "person", "negative", "docs", "log_pii", "records")]
-            for name in [*reversed(names), "context.jsonl", "unrelated.jsonl"]:
+                      ("phone_id", "person", "negative", "docs", "log_pii")]
+            records = "synthetic_records_jp.jsonl"
+            for name in [*reversed(names), records, "context.jsonl", "unrelated.jsonl"]:
                 (source / name).write_bytes((json.dumps(row(name)) + "\r\n").encode())
-            for context in (False, True):
+            for requested in [[], [records], ["context.jsonl"], [records, "context.jsonl"]]:
                 args = SimpleNamespace(reuse_data=source, synthetic_only=False, stockmark=None,
-                                       ken_all=None, context=context)
-                out = root / ("with" if context else "without") / "data"
+                                       ken_all=None, records=records in requested, context="context.jsonl" in requested)
+                out = root / ("run-" + "-".join(requested)) / "data"
                 base = [root / "train.jsonl"]
                 evaluation = {"development": root / "development.jsonl"}
                 paths, extra = train_jp.prepare(out, args, base, evaluation)
                 self.assertEqual(paths, [*base, *(out / name for name in names)])
-                self.assertEqual(extra, [out / "context.jsonl"] if context else [])
+                self.assertEqual(extra, [out / name for name in requested])
                 self.assertCountEqual(out.iterdir(), [*paths[1:], *extra])
                 for copy in out.iterdir():
                     self.assertEqual(copy.read_bytes(), (source / copy.name).read_bytes())
@@ -343,7 +344,7 @@ class WorkflowTests(unittest.TestCase):
     @patch("train_jp.run")
     def test_missing_reuse_input_cannot_trigger_regeneration(self, run):
         with tempfile.TemporaryDirectory() as folder:
-            args = SimpleNamespace(reuse_data=Path(folder), synthetic_only=True, context=False)
+            args = SimpleNamespace(reuse_data=Path(folder), synthetic_only=True, records=False, context=False)
             out = Path(folder) / "new"
             with self.assertRaisesRegex(SystemExit, "synthetic_phone_id_jp.jsonl"):
                 train_jp.prepare(out / "data", args, [], {})

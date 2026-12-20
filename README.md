@@ -153,9 +153,9 @@ uv run --group train scripts/train_jp.py --out runs/japanese
 uv run scripts/bench_candidate.py --candidate runs/japanese/privacy-filter-jp-q8.gguf
 ```
 
-The experimental `--context` option adds [1,200 pairs of original training examples](https://github.com/sumeshi/privacy-filter-jp-datasets/tree/8b9fae444f7a94b08d8ae290f3da3e1c01dbcb51#context-pairs) using the same date, surname or number in personal and public contexts. Training and checkpoint selection use no Sumi data.
+Two optional datasets are added after the validation split. `--records` adds 2,500 contact records, previously included by default. `--context` adds 1,200 pairs that use the same date, surname or number in personal and public contexts. Sumi is used only for evaluation.
 
-To repeat a run, use `--reuse-data runs/japanese/data` with a new output directory. The script copies the generated files and reads the bundled data from the current dataset checkout. For a control run, keep the dataset revision fixed and omit `--context` to exclude `context.jsonl` without changing the validation set.
+To reuse saved files, pass `--reuse-data runs/japanese/data` with a new output directory. The script reads the bundled data from the current dataset checkout. To compare runs on the same validation documents, keep the dataset revision and base files fixed. Request each optional dataset explicitly, even if its file is present.
 
 `--compare-epochs` keeps each epoch's checkpoint and Q8 and compares them with the current Q8 on 180 development documents after training. The model in the output directory still comes from the epoch with the lowest validation loss.
 

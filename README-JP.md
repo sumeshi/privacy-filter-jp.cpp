@@ -154,9 +154,9 @@ uv run --group train scripts/train_jp.py --out runs/japanese
 uv run scripts/bench_candidate.py --candidate runs/japanese/privacy-filter-jp-q8.gguf
 ```
 
-実験用の `--context` を付けると、[独自の学習データ1,200組](https://github.com/sumeshi/privacy-filter-jp-datasets/tree/8b9fae444f7a94b08d8ae290f3da3e1c01dbcb51#context-pairs) を追加します。各組には同じ日付・姓・番号を使った個人に関する文と一般向けの文が含まれます。Sumi は学習にもモデルの選択にも使いません。
+検証用の文書を分けた後、指定したデータだけを学習用に追加します。`--records` は従来標準で含めていた名簿や連絡記録など2,500件、`--context` は同じ日付・姓・番号を個人向けと一般向けの文で使い分けた1,200組です。Sumi は評価にのみ使用します。
 
-前回生成したファイルを再利用するには、`--reuse-data runs/japanese/data` と新しい出力先を指定します。同梱のデータは現在の `datasets` から読み込みます。データセットのバージョンを揃えて `--context` を外すと、検証用データを変えずに `context.jsonl` を除いた条件で比較できます。
+前回生成したファイルを再利用するには、`--reuse-data runs/japanese/data` と新しい出力先を指定します。同梱のデータは現在の `datasets` から読み込みます。データセットのバージョンと基本の学習データを揃えると、同じ検証用文書で比較できます。追加データはファイルがあってもオプションを指定した場合にのみ使います。
 
 `--compare-epochs` を付けると、各エポックの重みと Q8 を保存し、学習終了後に開発用の180件で現行 Q8 と比較します。出力先直下のモデルは従来どおり検証損失が最小のものです。
 

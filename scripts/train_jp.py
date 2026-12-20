@@ -33,13 +33,18 @@ def prepare(out, args, paths, evaluation):
                                  *(["--input", args.stockmark.resolve()] if args.stockmark else []))
         docs_args = ["--address-file", address]
     for kind, count, seed in [("phone_id", 4000, 11), ("person", 4000, 12), ("negative", 2000, 13),
-                              ("docs", 3000, 14), ("log_pii", 1500, 15), ("records", 2500, 16)]:
+                              ("docs", 3000, 14), ("log_pii", 1500, 15)]:
         path = out / f"synthetic_{kind}_jp.jsonl"
         generators[path] = (f"gen_synthetic_{kind}_jp.py", "-n", count, "--seed", seed,
                             *(docs_args if kind == "docs" else []))
 
     paths = [*paths, *generators]
+    # Optional examples must not change which base documents are held out.
     extra = []
+    if args.records:
+        path = out / "synthetic_records_jp.jsonl"
+        generators[path] = ("gen_synthetic_records_jp.py", "-n", 2500, "--seed", 16)
+        extra.append(path)
     if args.context:
         path = out / "context.jsonl"
         generators[path] = ("gen_synthetic_records_jp.py", "--context", "-n", 2400, "--seed", 17)
@@ -104,8 +109,9 @@ def main():
     ap.add_argument("--ken-all", type=Path, help="local Japan Post UTF-8 CSV")
     ap.add_argument("--stockmark", type=Path, help="local Stockmark ner.json")
     ap.add_argument("--reuse-data", type=Path, metavar="DIR",
-                    help="copy generated training files from an earlier data directory, including context only with --context")
+                    help="reuse the selected files, including only explicitly requested supplements")
     ap.add_argument("--synthetic-only", action="store_true", help="omit external data and use sample addresses")
+    ap.add_argument("--records", action="store_true", help="add 2,500 contact records after splitting validation")
     ap.add_argument("--context", action="store_true", help="add 1,200 public/personal pairs after splitting validation")
     ap.add_argument("--epochs", type=float, default=3)
     ap.add_argument("--compare-epochs", action="store_true",
