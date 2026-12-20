@@ -7,10 +7,12 @@ dependencies = []
 
 [dependency-groups]
 hub = ["huggingface-hub>=1.0"]
+validation = ["pyarrow>=21"]
 train = [{ include-group = "train-common" }, "torch>=2.11"]
 train-cpu = [{ include-group = "train-common" }, "torch>=2.11"]
 train-common = [
     { include-group = "hub" },
+    { include-group = "validation" },
     "accelerate>=1.1",
     "gguf>=0.10",
     "numpy",

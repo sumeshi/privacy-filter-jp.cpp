@@ -31,7 +31,7 @@ from transformers import (
     set_seed,
 )
 
-from training_data import add_supplement, exclude_templates, load_training_rows, split_rows
+from training_data import prepare_splits
 
 NEW_CATEGORIES = [
     "account_number",
@@ -135,10 +135,18 @@ def freeze_experts(model) -> None:
     print(f"trainable params: {trainable/1e6:.1f}M, frozen: {frozen/1e6:.1f}M", file=sys.stderr)
 
 
-def bioes_labels_for_row(row: dict, tokenizer, label2id: dict, max_length: int) -> dict:
-    enc = tokenizer(row["text"], return_offsets_mapping=True, truncation=True, max_length=max_length)
+def bioes_labels_for_row(row: dict, tokenizer, label2id: dict, max_length: int | None) -> dict:
+    enc = tokenizer(row["text"], return_offsets_mapping=True, truncation=max_length is not None,
+                    max_length=max_length)
     offsets = enc.pop("offset_mapping")
     labels = [-100 if s == e else label2id["O"] for s, e in offsets]
+
+    # The source annotations include fields whose privacy status is ambiguous.
+    # Keep their context without scoring them as non-PII.
+    for span in row.get("ignore_spans", []):
+        for i, (start, end) in enumerate(offsets):
+            if start < span["end"] and span["start"] < end:
+                labels[i] = -100
 
     for span in row["spans"]:
         tok_idxs = [
@@ -176,6 +184,7 @@ def main() -> None:
     ap.add_argument("--base-model", default="OpenMed/privacy-filter-multilingual")
     ap.add_argument("--data", nargs="+", required=True)
     ap.add_argument("--supplement", nargs="+", help="additional training data, never used for validation")
+    ap.add_argument("--validation", help="additional validation data, never used for training")
     ap.add_argument("--out", required=True)
     ap.add_argument("--save-epochs", action="store_true", help="keep a model checkpoint after every epoch")
     ap.add_argument("--epochs", type=float, default=6.0)
@@ -202,15 +211,11 @@ def main() -> None:
 
     if args.skip_first_lines < 0:
         ap.error("--skip-first-lines must be nonnegative")
-    rows = load_training_rows(args.data, args.skip_first_lines)
-    if args.exclude_templates:
-        before = len(rows)
-        rows = exclude_templates(rows, args.exclude_templates)
-        print(f"excluded {before - len(rows)} benchmark template matches", file=sys.stderr)
-    train_rows, val_rows = split_rows(rows, args.val_fraction, args.seed, args.split == "template")
-    if args.supplement:
-        extra = load_training_rows(args.supplement, 0)
-        train_rows = add_supplement(train_rows, val_rows, extra, args.exclude_templates or [], args.seed)
+    train_rows, val_rows = prepare_splits(
+        args.data, args.supplement, args.exclude_templates or [], args.validation,
+        fraction=args.val_fraction, seed=args.seed, by_template=args.split == "template",
+        skip_first_lines=args.skip_first_lines,
+    )
     print(f"train: {len(train_rows)}  val: {len(val_rows)}", file=sys.stderr)
 
     set_seed(args.seed)
@@ -223,14 +228,15 @@ def main() -> None:
 
     label2id = model.config.label2id
     train_ds = SpanDataset(train_rows, tokenizer, label2id, args.max_length)
-    val_ds = SpanDataset(val_rows, tokenizer, label2id, args.max_length)
+    val_ds = SpanDataset(val_rows, tokenizer, label2id, max_length=None)
     collator = DataCollatorForTokenClassification(tokenizer)
 
     training_args = TrainingArguments(
         output_dir=args.out + "-checkpoints",
         num_train_epochs=args.epochs,
         per_device_train_batch_size=args.batch_size,
-        per_device_eval_batch_size=args.batch_size,
+        # Evaluate whole documents and give each one equal weight in eval_loss.
+        per_device_eval_batch_size=1,
         learning_rate=args.lr,
         warmup_ratio=0.1,
         lr_scheduler_type="cosine",
